@@ -138,5 +138,31 @@
         ]
       }
     ]
+  },
+  "ooz": {
+    "version": "05038060aa68f9187ae9923b2388ca8db40e58d1",
+    "license": "GPL-3.0-or-later (ooz, Powzix); SIMDe: MIT",
+    "note": "Open-source Oodle (Kraken/Mermaid/Selkie/Leviathan) decompressor for reading the game paks on the Quest; SSE2 intrinsics through SIMDe (NEON on ARM64). Built by quest_prep/build_ooz.py.",
+    "dest": "ooz",
+    "files": [
+      {
+        "url": "https://raw.githubusercontent.com/powzix/ooz/05038060aa68f9187ae9923b2388ca8db40e58d1/kraken.cpp",
+        "sha256": "20c48a30db54efa7681f8c9c674f2a16f081373872d033885a6fdf244b9cff01"
+      },
+      {
+        "url": "https://raw.githubusercontent.com/powzix/ooz/05038060aa68f9187ae9923b2388ca8db40e58d1/lzna.cpp",
+        "sha256": "8fc3fa71d814918f4a286d076c38a155ae8d93375281d796e2feba8ab866c712"
+      },
+      {
+        "url": "https://raw.githubusercontent.com/powzix/ooz/05038060aa68f9187ae9923b2388ca8db40e58d1/bitknit.cpp",
+        "sha256": "6e448d52fe485032e8b7aaf3efff2f0efd6394c776d0c6b14f91d2e1d286ed73"
+      }
+    ],
+    "simde": {
+      "version": "0.8.2",
+      "url": "https://github.com/simd-everywhere/simde/releases/download/v0.8.2/simde-amalgamated-0.8.2.tar.xz",
+      "sha256": "59068edc3420e75c5ff85ecfd80a77196fb3a151227a666cc20abb313a5360bf",
+      "member": "simde-amalgamated-0.8.2/x86/sse2.h"
+    }
   }
 }

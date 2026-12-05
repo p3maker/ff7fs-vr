@@ -136,6 +136,7 @@ Adições que não existiam no jogo original, todas opcionais:
 |---|:---:|---|
 | `native_vr/` | Sim | Módulo OpenXR (`ff7fs_openxr.cpp`) e o script de compilação pelo NDK |
 | `quest_host/` | Sim | Módulo que instala os paks e roda o servidor dentro do jogo; montagem do Python embutido |
+| `quest_prep/` | Sim | Em andamento: o app da SideQuest que vai montar o jogo no headset (build do `ooz`, para ler os paks lá) |
 | `patches/` | Sim | Patch de manifest/smali do Quest, patches do `libUE4.so`, `Engine.ini` do Quest, diffs Lua |
 | `mods/` | Sim | Módulos Lua escritos para este projeto e os construtores de paks e do catálogo |
 | `bootstrap/` | Sim | Download das ferramentas, leitura das chaves, `build_quest.py` |
@@ -143,7 +144,7 @@ Adições que não existiam no jogo original, todas opcionais:
 | `tools/` | Sim | `quest_session.py`, `sync_from_pcgit.py`, `dev_lua.py`, auditoria do repositório |
 | `docs/` | Sim | [Controles](docs/CONTROLS.md), [Solução de problemas](docs/TROUBLESHOOTING.md) (inglês) |
 | `game/` | Não | O seu backup do jogo |
-| `runtime/` | Não | Python, JDK, build-tools do Android, NDK, loader OpenXR, apktool e CPython para Android |
+| `runtime/` | Não | Python, JDK, build-tools do Android, NDK, loader OpenXR, apktool, CPython para Android e o fonte do ooz |
 | `build/` | Não | APKs, paks, `catalog.json` e keystore gerados |
 | `userdata/` | Não | Save e logs do servidor |
 
@@ -173,7 +174,8 @@ e de build compartilhado com a edição de PC é alterado no `emulador-pc-git` e
 - Desenvolvido por **[p3maker](https://github.com/p3maker)**.
 - *Final Fantasy VII: The First Soldier* foi desenvolvido pela Ateam Entertainment e publicado pela Square Enix.
 - Ferramentas de terceiros baixadas pelos scripts de bootstrap: Python, Eclipse Temurin, build-tools e NDK
-  do Android, loader OpenXR da Khronos (Apache-2.0), apktool e Lua 5.3, cada uma sob a própria licença.
+  do Android, loader OpenXR da Khronos (Apache-2.0), apktool, Lua 5.3, CPython para Android (PSF-2.0),
+  ooz (GPL-3.0) e SIMDe (MIT), cada uma sob a própria licença.
 
 ## Licença
 

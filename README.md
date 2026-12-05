@@ -133,6 +133,7 @@ Additions that are not part of the original game, all optional:
 |---|:---:|---|
 | `native_vr/` | Yes | OpenXR module (`ff7fs_openxr.cpp`) and its NDK build script |
 | `quest_host/` | Yes | Module that installs the paks and runs the server inside the game; embedded Python build |
+| `quest_prep/` | Yes | Work in progress: the SideQuest app that will build the game on the headset (`ooz` build for reading the paks there) |
 | `patches/` | Yes | Quest manifest/smali patch, `libUE4.so` patches, Quest `Engine.ini`, Lua diffs |
 | `mods/` | Yes | Lua modules written for this project and the pak/catalog builders |
 | `bootstrap/` | Yes | Tool downloads, key reading, `build_quest.py` |
@@ -140,7 +141,7 @@ Additions that are not part of the original game, all optional:
 | `tools/` | Yes | `quest_session.py`, `sync_from_pcgit.py`, `dev_lua.py`, repository audit |
 | `docs/` | Yes | [Controls](docs/CONTROLS.md), [Troubleshooting](docs/TROUBLESHOOTING.md) |
 | `game/` | No | Your game backup |
-| `runtime/` | No | Portable Python, JDK, Android build-tools, NDK, OpenXR loader, apktool, CPython for Android |
+| `runtime/` | No | Portable Python, JDK, Android build-tools, NDK, OpenXR loader, apktool, CPython for Android, ooz sources |
 | `build/` | No | Built APKs, paks, `catalog.json`, keystore |
 | `userdata/` | No | Saves and server logs |
 
@@ -168,7 +169,8 @@ shared with the PC edition is changed in `emulador-pc-git` and copied here with 
 - Developed by **[p3maker](https://github.com/p3maker)**.
 - *Final Fantasy VII: The First Soldier* was developed by Ateam Entertainment and published by Square Enix.
 - Third-party tools downloaded by the bootstrap scripts: Python, Eclipse Temurin, the Android SDK build
-  tools and NDK, the Khronos OpenXR loader (Apache-2.0), apktool and Lua 5.3, each under its own license.
+  tools and NDK, the Khronos OpenXR loader (Apache-2.0), apktool, Lua 5.3, CPython for Android (PSF-2.0),
+  ooz (GPL-3.0) and SIMDe (MIT), each under its own license.
 
 ## License
 

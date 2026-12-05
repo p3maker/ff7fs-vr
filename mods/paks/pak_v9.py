@@ -13,17 +13,75 @@ import zlib
 from pathlib import Path
 from typing import BinaryIO
 
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+try:
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+except ImportError:  # CPython for Android: no cryptography wheel; OpenSSL through ctypes instead
+    Cipher = None
 
 ROOT = Path(__file__).resolve().parents[2]
 
+_openssl = None
+
+
+def _openssl_lib():
+    """AES backend when `cryptography` is missing: the OpenSSL libcrypto that ships with CPython
+    (libcrypto_python.so in CPython for Android)."""
+    global _openssl
+    if _openssl is None:
+        import ctypes.util
+        names = ["libcrypto_python.so", ctypes.util.find_library("crypto"), "libcrypto.so.3", "libcrypto.so",
+                 "libcrypto-3-x64", "libcrypto-3"]
+        for name in filter(None, names):
+            try:
+                lib = ctypes.CDLL(name)
+                break
+            except OSError:
+                continue
+        else:
+            raise RuntimeError("AES needs the `cryptography` package or an OpenSSL libcrypto")
+        vp, cp, ip = ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int)
+        for name in ("EVP_CIPHER_CTX_new", "EVP_aes_128_ecb", "EVP_aes_192_ecb", "EVP_aes_256_ecb"):
+            getattr(lib, name).restype = vp
+        lib.EVP_CIPHER_CTX_free.argtypes = [vp]
+        lib.EVP_CIPHER_CTX_set_padding.argtypes = [vp, ctypes.c_int]
+        lib.EVP_CipherInit_ex.argtypes = [vp, vp, vp, cp, cp, ctypes.c_int]
+        lib.EVP_CipherUpdate.argtypes = [vp, cp, ip, cp, ctypes.c_int]
+        lib.EVP_CipherFinal_ex.argtypes = [vp, cp, ip]
+        _openssl = lib
+    return _openssl
+
+
+def _openssl_aes_ecb(data: bytes, key: bytes, encrypt: bool) -> bytes:
+    lib = _openssl_lib()
+    cipher = {16: lib.EVP_aes_128_ecb, 24: lib.EVP_aes_192_ecb, 32: lib.EVP_aes_256_ecb}.get(len(key))
+    if cipher is None or len(data) % 16:
+        raise ValueError("AES-ECB needs a 16/24/32-byte key and whole 16-byte blocks")
+    ctx = lib.EVP_CIPHER_CTX_new()
+    try:
+        out = ctypes.create_string_buffer(len(data) + 16)
+        n, m = ctypes.c_int(0), ctypes.c_int(0)
+        ok = (lib.EVP_CipherInit_ex(ctx, cipher(), None, bytes(key), None, int(encrypt)) == 1
+              and lib.EVP_CIPHER_CTX_set_padding(ctx, 0) == 1
+              and lib.EVP_CipherUpdate(ctx, out, ctypes.byref(n), bytes(data), len(data)) == 1
+              and lib.EVP_CipherFinal_ex(ctx, ctypes.cast(ctypes.byref(out, n.value), ctypes.c_char_p),
+                                         ctypes.byref(m)) == 1)
+        if not ok:
+            raise ValueError("OpenSSL AES-ECB failed")
+        return out.raw[: n.value + m.value]
+    finally:
+        lib.EVP_CIPHER_CTX_free(ctx)
+
 
 def aes_ecb_decrypt(data: bytes, key: bytes) -> bytes:
+    if Cipher is None:
+        return _openssl_aes_ecb(data, key, False)
     dec = Cipher(algorithms.AES(key), modes.ECB()).decryptor()
     return dec.update(data) + dec.finalize()
 
 
 def aes_ecb_encrypt(data: bytes, key: bytes) -> bytes:
+    if Cipher is None:
+        return _openssl_aes_ecb(data, key, True)
     enc = Cipher(algorithms.AES(key), modes.ECB()).encryptor()
     return enc.update(data) + enc.finalize()
 
@@ -45,14 +103,41 @@ def _find_oodle_dll() -> Path | None:
     return None
 
 
+def _load_ooz_lib():
+    """The open-source ooz decompressor (GPL-3.0) built as a shared library exporting
+    `int ooz_decompress(src, src_len, dst, dst_len)`: FF7FS_OOZ_LIB, or libooz.so on the library
+    path (the Quest builds it with the NDK). Byte-identical to Oodle on every block of the 1.0.28 paks."""
+    names = [os.environ.get("FF7FS_OOZ_LIB"), "libooz.so"]
+    for name in filter(None, names):
+        try:
+            lib = ctypes.CDLL(name)
+        except OSError:
+            continue
+        lib.ooz_decompress.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t]
+        lib.ooz_decompress.restype = ctypes.c_int
+        return lib
+    return None
+
+
 class _OodleDecompressor:
     def __init__(self) -> None:
         self._dll = None
+        self._ooz = None
         self._pyooz = None
 
     def decompress(self, data: bytes, raw_size: int) -> bytes:
+        if self._ooz is not None:
+            output = ctypes.create_string_buffer(raw_size + 64)  # ooz may write up to 64 bytes past the end
+            n = self._ooz.ooz_decompress(data, len(data), output, raw_size)
+            if n != raw_size:
+                raise RuntimeError(f"ooz_decompress failed: got {n}, expected {raw_size}")
+            return output.raw[:raw_size]
         if self._dll is None and self._pyooz is None:
             dll_path = _find_oodle_dll()
+            if dll_path is None:
+                self._ooz = _load_ooz_lib()
+                if self._ooz is not None:
+                    return self.decompress(data, raw_size)
             if dll_path is not None:
                 dll = ctypes.CDLL(str(dll_path))
                 fn = dll.OodleLZ_Decompress

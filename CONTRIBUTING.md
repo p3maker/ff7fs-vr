@@ -33,7 +33,7 @@ Change them in `emulador-pc-git`, then:
 .\runtime\python\python.exe tools\sync_from_pcgit.py --check  # every shared file must match
 ```
 
-Quest-only code lives in its own files: `native_vr/`, `quest_host/`, `patches/apk/patch_quest.py`,
+Quest-only code lives in its own files: `native_vr/`, `quest_host/`, `quest_prep/`, `patches/apk/patch_quest.py`,
 `patches/binary/patch_libue4_quest.py`, `patches/config/Engine.ini`, `patches/lua/`, `mods/lua/`,
 `bootstrap/build_quest.py`, `bootstrap/toolchain.py`, `bootstrap/fetch_vr_toolchain.py`,
 `tools/quest_session.py`, `settings.ini`.

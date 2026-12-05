@@ -49,7 +49,7 @@ files here byte for byte and records their SHA-256 in `SHARED_FROM_PCGIT.json`;
 made in `emulador-pc-git` and synced. The server runs unchanged on the headset: it already reads its
 folders from `FF7FS_*` environment variables, which the host module sets.
 
-Quest-only code: `native_vr/`, `quest_host/`, `patches/apk/patch_quest.py`,
+Quest-only code: `native_vr/`, `quest_host/`, `quest_prep/`, `patches/apk/patch_quest.py`,
 `patches/binary/patch_libue4_quest.py`, `patches/config/Engine.ini`, `patches/lua/`, `mods/lua/`,
 `bootstrap/build_quest.py`, `bootstrap/toolchain.py`, `bootstrap/fetch_vr_toolchain.py`,
 `tools/quest_session.py`, `settings.ini`.
