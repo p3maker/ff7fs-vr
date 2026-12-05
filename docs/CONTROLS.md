@@ -33,7 +33,9 @@ Menu as Start). The **right trigger** also clicks (A) where the laser pointer is
 | **R3 double-click** | Comfort spectator camera (pulled back, world-locked); click again to leave |
 | **L3** (left stick click) | The game's R3 actions (signal, item ping, special Materia) |
 | **Left Menu** | Show/hide the fixed HUD; the right-controller laser (or head gaze, if the controller is not tracked) points on it, and movement stays free |
+| A with the HUD open | Clicks the HUD element under the laser; with the laser off the HUD elements, jumps as usual |
 | Right stick up/down | Scroll lists while the HUD is open or a pickup / Death Box list is open |
+| Right stick up/down + left trigger or left grip held | Camera pitch, which sets the materia target distance, also with the HUD open and in first person |
 
 A comfort vignette narrows the view during fast movement, falls and smooth turning (matches only).
 

@@ -90,6 +90,11 @@ constexpr uintptr_t kRvaNewControllerData        = 0x07eafe68; // stride 0x108
 constexpr uintptr_t kRvaAllowControllers         = 0x07d22118;
 // FStAnalogCursor::HandleAnalogInputEvent (0x6356a3c) vtable slot in .data.rel.ro
 constexpr uintptr_t kVtblAnalogCursorHandleAnalog = 0x079b2ac8;
+// Same vtable (IInputProcessor order: 2 destructors, Tick, HandleKeyDownEvent, HandleKeyUpEvent,
+// HandleAnalogInputEvent, ...; tools/arm64_vtable.py 79b2a90): HandleKeyDownEvent 0x6355c20,
+// HandleKeyUpEvent 0x635638c. The gamepad A click of the game's gamepad-mouse mode goes through them.
+constexpr uintptr_t kVtblAnalogCursorHandleKeyDown = 0x079b2ab8;
+constexpr uintptr_t kVtblAnalogCursorHandleKeyUp   = 0x079b2ac0;
 // EKeys::Gamepad_RightY global FKey (FName at +0, verified from 0x6356af8 GOT 0x7d0fe90)
 constexpr uintptr_t kRvaKeyGamepadRightY          = 0x07ead3f0;
 
@@ -126,6 +131,8 @@ FnGlColorMask            g_origGlColorMask          = nullptr;
 FnGlBlendFuncSeparate    g_origGlBlendFuncSeparate  = nullptr;
 FnGlBlendFunc            g_origGlBlendFunc          = nullptr;
 FnAnalogCursorHandleAnalog g_origAnalogCursorHandleAnalog = nullptr;
+FnAnalogCursorHandleAnalog g_origAnalogCursorHandleKeyDown = nullptr;
+FnAnalogCursorHandleAnalog g_origAnalogCursorHandleKeyUp   = nullptr;
 FnGlDrawBuffers          g_origGlDrawBuffers        = nullptr;
 FnGlReadBuffer           g_origGlReadBuffer         = nullptr;
 FnGlInvalidateFB         g_origGlInvalidateFB       = nullptr;
@@ -149,6 +156,17 @@ std::atomic<bool>  g_vrAdsHeld{false};
 std::atomic<bool>  g_vrAdsActive{false};
 std::atomic<bool>  g_vrAdsLeftAim{false};
 std::atomic<bool>  g_vrPickupListOpen{false};
+// Battle HUD (Left Menu) open: is the laser over a visible HUD element? Sampled from the HUD capture
+// texture on the GL thread. Off an element, gamepad buttons skip the HUD cursor and reach the game
+// (A jumps); on one, A clicks it.
+std::atomic<bool>  g_hudPointerOnElement{false};
+std::atomic<float> g_hudPointerU{0.5f};
+std::atomic<float> g_hudPointerV{0.5f};
+bool               g_hudKeyDownToCursor = false;  // a key down went to the HUD cursor: send its key up too
+// Left Trigger / Left Grip held in Battle VR (materia charge / aim): the Right Stick vertical axis drives
+// the game camera pitch, which sets the materia target distance with a gamepad, even while the HUD is
+// open or the first-person pitch follows the head.
+std::atomic<bool>  g_vrMateriaAimHeld{false};
 std::atomic<float> g_lastRawHeadYaw{0.0f};
 std::atomic<float> g_fpLastGamePitch{0.0f};
 std::atomic<float> g_fpLastHmdPitch{0.0f};
@@ -503,6 +521,40 @@ public:
 };
 
 FF7FSRenderTargetManager g_rtManager;
+
+// Battle HUD open: is the laser over a visible HUD element? Reads a small block of the HUD capture
+// (transparent where nothing is drawn) a few pixels up-left of the pointer tip, where the arrow cursor
+// Slate draws at the tip never reaches. Runs on the GL thread before the capture is cleared, every
+// third frame and only while the HUD is open.
+void sample_hud_pointer_element() {
+    if (!g_vrUiCursorMode.load(std::memory_order_relaxed) || g_captureFbo == 0) {
+        g_hudPointerOnElement.store(false, std::memory_order_relaxed);
+        return;
+    }
+    static uint32_t s_frame = 0;
+    if ((s_frame++ % 3) != 0) return;
+    constexpr int kOffset = 10, kBlock = 6, kAlphaMin = 40;
+    int x = static_cast<int>(g_hudPointerU.load(std::memory_order_relaxed) * g_capW) - kOffset - kBlock;
+    int y = static_cast<int>((1.0f - g_hudPointerV.load(std::memory_order_relaxed)) * g_capH) + kOffset;  // GL rows grow upward
+    x = std::max(0, std::min(g_capW - kBlock, x));
+    y = std::max(0, std::min(g_capH - kBlock, y));
+    uint8_t px[kBlock * kBlock * 4];
+    t_inOxrBlit = true;
+    GLint prevRead = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevRead);
+    g_origGlBindFramebuffer(GL_READ_FRAMEBUFFER, g_captureFbo);
+    glReadPixels(x, y, kBlock, kBlock, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    g_origGlBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(prevRead));
+    t_inOxrBlit = false;
+    int maxAlpha = 0;
+    for (int i = 0; i < kBlock * kBlock; ++i) maxAlpha = std::max(maxAlpha, static_cast<int>(px[i * 4 + 3]));
+    bool onElement = maxAlpha >= kAlphaMin;
+    if (onElement != g_hudPointerOnElement.load(std::memory_order_relaxed)) {
+        g_hudPointerOnElement.store(onElement, std::memory_order_relaxed);
+        LOGI("[VR_UI] Laser %s a HUD element (alpha %d): A %s", onElement ? "on" : "off", maxAlpha,
+             onElement ? "clicks it" : "goes to the game (jump)");
+    }
+}
 
 void clear_capture_fbo_transparent() {
     ensure_capture_fbo();
@@ -1737,10 +1789,19 @@ void sync_touch_plus_to_ue4(XrTime displayTime) {
     // While Left Menu HUD is open (and not in ADS): lock Right Stick VERTICAL to scroll any ScrollBox /
     // ListView / Options list under the gaze cursor via FStAnalogCursor (camera pitch stays locked!),
     // while Right Stick HORIZONTAL keeps turning the camera normally!
-    bool menuScrollActive = inBattleVr && !adsLeftAimNow && g_vrUiCursorMode.load(std::memory_order_relaxed);
+    // Exception: Left Trigger / Left Grip held (materia charge/aim) gives the vertical axis back to the
+    // camera pitch, which sets the materia target distance with a gamepad.
+    bool materiaAimHeld = inBattleVr && !adsLeftAimNow && (lt > 0.50f || lg > 0.55f);
+    if (materiaAimHeld != g_vrMateriaAimHeld.load(std::memory_order_relaxed)) {
+        g_vrMateriaAimHeld.store(materiaAimHeld, std::memory_order_relaxed);
+        LOGI("[VR_MATERIA] Left trigger/grip %s -> Right Stick vertical %s", materiaAimHeld ? "held" : "released",
+             materiaAimHeld ? "drives camera pitch (materia distance)" : "back to HUD scroll / head pitch");
+    }
+    bool menuScrollActive = inBattleVr && !adsLeftAimNow && !materiaAimHeld &&
+                            g_vrUiCursorMode.load(std::memory_order_relaxed);
     // While a selectable pickup/loot-box item list is open (with Left Menu closed and not in ADS):
     // lock Right Stick VERTICAL to scroll up/down the pickup list!
-    bool pickupListScrollActive = inBattleVr && !adsLeftAimNow && !menuScrollActive &&
+    bool pickupListScrollActive = inBattleVr && !adsLeftAimNow && !menuScrollActive && !materiaAimHeld &&
                                   g_vrPickupListOpen.load(std::memory_order_relaxed);
     if (pickupListScrollActive) {
         int8_t nextDir = g_oxr.pickupRsyDir;
@@ -1917,7 +1978,11 @@ void sync_touch_plus_to_ue4(XrTime displayTime) {
     }
 
     if (!adsLeftAimNow && fpActive) {
-        if (!menuScrollActive) {
+        if (materiaAimHeld) {
+            // First person + materia charge: the stick pitch (shaped above) sets the target distance; the
+            // head-pitch follow resumes on release.
+            g_oxr.fpPrevPitchCmd = 0.0f;
+        } else if (!menuScrollActive) {
             outRightY = 0.0f;
             if (g_fpPitchSampleValid.load(std::memory_order_acquire)) {
                 float gamePitch = g_fpLastGamePitch.load(std::memory_order_relaxed);
@@ -2858,6 +2923,8 @@ EGLBoolean hook_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
             s_filtU += du * alpha;
             s_filtV += dv * alpha;
         }
+        g_hudPointerU.store(s_filtU, std::memory_order_relaxed);
+        g_hudPointerV.store(s_filtV, std::memory_order_relaxed);
         if (std::fabs(s_filtU - s_writtenU) > 0.0008f || std::fabs(s_filtV - s_writtenV) > 0.0008f) {
             s_writtenU = s_filtU;
             s_writtenV = s_filtV;
@@ -3152,6 +3219,7 @@ EGLBoolean hook_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
     // so next frame's Slate 2D menus/HUD start with a sparkling-clean transparent background (zero black
     // box and zero cursor trails)!
     if (g_stereoMode.load(std::memory_order_relaxed) && g_captureFbo != 0) {
+        sample_hud_pointer_element();
         clear_capture_fbo_transparent();
     }
 
@@ -3204,13 +3272,39 @@ bool hook_AnalogCursor_HandleAnalogInputEvent(void* self, void* slateApp, const 
     if (analogEvent && g_ue4Base) {
         uint64_t evKey = *reinterpret_cast<const uint64_t*>(static_cast<const uint8_t*>(analogEvent) + 0x18);
         uint64_t rightYKey = *reinterpret_cast<const uint64_t*>(g_ue4Base + kRvaKeyGamepadRightY);
-        if (evKey == rightYKey) {
+        if (evKey == rightYKey && !g_vrMateriaAimHeld.load(std::memory_order_relaxed)) {
             return g_origAnalogCursorHandleAnalog
                        ? g_origAnalogCursorHandleAnalog(self, slateApp, analogEvent)
                        : false;
         }
     }
     return false;
+}
+
+// [FF7FS local preservation] Battle HUD open (Left Menu, gamepad-mouse mode): the game's FStAnalogCursor
+// turns gamepad A into a click and consumes it, so the character could not jump. With the laser off any
+// visible HUD element, gamepad keys skip the cursor and reach the game (A jumps); on an element, A clicks.
+// A key up always follows its key down, so a click never stays pressed.
+bool hud_keys_pass_to_game() {
+    return g_stereoMode.load(std::memory_order_relaxed) && g_vrUiCursorMode.load(std::memory_order_relaxed) &&
+           !g_hudPointerOnElement.load(std::memory_order_relaxed);
+}
+
+bool hook_AnalogCursor_HandleKeyDownEvent(void* self, void* slateApp, const void* keyEvent) {
+    if (hud_keys_pass_to_game() || !g_origAnalogCursorHandleKeyDown) return false;
+    bool handled = g_origAnalogCursorHandleKeyDown(self, slateApp, keyEvent);
+    if (handled) g_hudKeyDownToCursor = true;
+    return handled;
+}
+
+bool hook_AnalogCursor_HandleKeyUpEvent(void* self, void* slateApp, const void* keyEvent) {
+    if (!g_origAnalogCursorHandleKeyUp) return false;
+    if (g_hudKeyDownToCursor) {
+        g_hudKeyDownToCursor = false;
+        return g_origAnalogCursorHandleKeyUp(self, slateApp, keyEvent);
+    }
+    if (hud_keys_pass_to_game()) return false;
+    return g_origAnalogCursorHandleKeyUp(self, slateApp, keyEvent);
 }
 
 void install_hooks() {
@@ -3236,6 +3330,10 @@ void install_hooks() {
     ok &= patch_got(kGotGlBlendFunc,            hook_glBlendFunc,             &g_origGlBlendFunc);
     if (patch_got(kVtblAnalogCursorHandleAnalog, hook_AnalogCursor_HandleAnalogInputEvent, &g_origAnalogCursorHandleAnalog)) {
         LOGI("Hooked FStAnalogCursor::HandleAnalogInputEvent (0x79b2ac8) -> free sticks in VR Battle HUD!");
+    }
+    if (patch_got(kVtblAnalogCursorHandleKeyDown, hook_AnalogCursor_HandleKeyDownEvent, &g_origAnalogCursorHandleKeyDown) &&
+        patch_got(kVtblAnalogCursorHandleKeyUp, hook_AnalogCursor_HandleKeyUpEvent, &g_origAnalogCursorHandleKeyUp)) {
+        LOGI("Hooked FStAnalogCursor::HandleKeyDown/UpEvent -> A jumps in the VR Battle HUD off HUD elements");
     }
 
     g_hooksInstalled = ok;
