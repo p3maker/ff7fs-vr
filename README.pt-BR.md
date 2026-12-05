@@ -21,6 +21,14 @@ atendiam (conta, lobby, loja, resultados das partidas).
 > - É preciso ter o seu próprio backup da versão **1.0.28** (ver [Início rápido](#início-rápido-fase-1)).
 > - Projeto de preservação sem fins lucrativos, sob a licença [GPL-3.0](LICENSE).
 
+<p align="center">
+  <img src="docs/images/screenshot-01.jpg" width="49%" alt="Esquadrão no helicóptero antes do salto">
+  <img src="docs/images/screenshot-03.jpg" width="49%" alt="Luta contra o chefe Guard Scorpion">
+</p>
+<p align="center">
+  <img src="docs/images/screenshot-02.jpg" width="98.5%" alt="Partida de Battle Royale em Midgar">
+</p>
+
 ---
 
 ## Início rápido (fase 1)

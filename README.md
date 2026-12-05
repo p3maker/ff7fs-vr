@@ -19,6 +19,14 @@ are shown on a 2D screen. A local Python server answers the requests the officia
 > - You need your own backup of version **1.0.28** (see [Quick start](#quick-start-phase-1)).
 > - Non-commercial preservation project, licensed under [GPL-3.0](LICENSE).
 
+<p align="center">
+  <img src="docs/images/screenshot-01.jpg" width="49%" alt="Squad in the helicopter before the drop">
+  <img src="docs/images/screenshot-03.jpg" width="49%" alt="Boss fight against Guard Scorpion">
+</p>
+<p align="center">
+  <img src="docs/images/screenshot-02.jpg" width="98.5%" alt="Battle Royale match in Midgar">
+</p>
+
 ---
 
 ## Quick start (phase 1)
