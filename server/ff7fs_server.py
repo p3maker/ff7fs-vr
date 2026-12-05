@@ -885,9 +885,14 @@ def _resolve_session_and_decrypt(request: web.Request, raw: bytes):
                 for r in mp_db.list_recent_sessions(32):
                     if not sess or r["session_id"] != sess["session_id"]:
                         candidates.append(r)
+                # A wrong token can still "decrypt" to garbage (or raise), so the trailer MAC decides
+                # which session sent the frame. Every Ninja request logged from the game has a valid MAC.
                 for cand in candidates:
-                    nm, plain = ninja_codec.ninja_verify_and_decrypt(raw, cand["shared_token"])
-                    if plain is not None:
+                    try:
+                        nm, plain = ninja_codec.ninja_verify_and_decrypt(raw, cand["shared_token"])
+                    except ValueError:
+                        continue
+                    if plain is not None and nm.get("mac_ok"):
                         sess = cand
                         ninja_meta = nm
                         try:

@@ -147,13 +147,65 @@ def derive_shared_token(shared_security_key: str, native_session_id: str) -> str
     return hashlib.sha256(raw).hexdigest()
 
 
+_openssl = None
+
+
+def _openssl_lib():
+    """Last-resort AES backend: the OpenSSL libcrypto that ships with CPython (e.g. CPython for Android,
+    where pycryptodome/cryptography have no prebuilt wheels). Loaded only when neither package exists."""
+    global _openssl
+    if _openssl is None:
+        import ctypes
+        import ctypes.util
+        names = ["libcrypto_python.so", ctypes.util.find_library("crypto"), "libcrypto.so.3", "libcrypto.so"]
+        for name in filter(None, names):
+            try:
+                lib = ctypes.CDLL(name)
+                break
+            except OSError:
+                continue
+        else:
+            raise RuntimeError("Install pycryptodome or cryptography for AES-128-CBC")
+        vp, cp, ip = ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int)
+        lib.EVP_CIPHER_CTX_new.restype = vp
+        lib.EVP_aes_128_cbc.restype = vp
+        lib.EVP_CIPHER_CTX_free.argtypes = [vp]
+        lib.EVP_CIPHER_CTX_set_padding.argtypes = [vp, ctypes.c_int]
+        lib.EVP_CipherInit_ex.argtypes = [vp, vp, vp, cp, cp, ctypes.c_int]
+        lib.EVP_CipherUpdate.argtypes = [vp, cp, ip, cp, ctypes.c_int]
+        lib.EVP_CipherFinal_ex.argtypes = [vp, cp, ip]
+        _openssl = lib
+    return _openssl
+
+
+def _openssl_aes_cbc(key16: bytes, iv16: bytes, data: bytes, encrypt: bool) -> bytes:
+    import ctypes
+    lib = _openssl_lib()
+    if len(key16) != 16 or len(iv16) != 16 or len(data) % 16:
+        raise ValueError("AES-128-CBC needs a 16-byte key/IV and whole 16-byte blocks")
+    ctx = lib.EVP_CIPHER_CTX_new()
+    try:
+        out = ctypes.create_string_buffer(len(data) + 16)
+        n, m = ctypes.c_int(0), ctypes.c_int(0)
+        ok = (lib.EVP_CipherInit_ex(ctx, lib.EVP_aes_128_cbc(), None, bytes(key16), bytes(iv16), int(encrypt)) == 1
+              and lib.EVP_CIPHER_CTX_set_padding(ctx, 0) == 1
+              and lib.EVP_CipherUpdate(ctx, out, ctypes.byref(n), bytes(data), len(data)) == 1
+              and lib.EVP_CipherFinal_ex(ctx, ctypes.cast(ctypes.byref(out, n.value), ctypes.c_char_p),
+                                         ctypes.byref(m)) == 1)
+        if not ok:
+            raise ValueError("OpenSSL AES-128-CBC failed")
+        return out.raw[: n.value + m.value]
+    finally:
+        lib.EVP_CIPHER_CTX_free(ctx)
+
+
 def _aes_cbc_encrypt(key16: bytes, iv16: bytes, data: bytes) -> bytes:
     if _PyCryptoAES is not None:
         return _PyCryptoAES.new(key16, _PyCryptoAES.MODE_CBC, iv=iv16).encrypt(data)
     if _HazmatCipher is not None:
         enc = _HazmatCipher(_HazmatAlg.AES(key16), _HazmatModes.CBC(iv16)).encryptor()
         return enc.update(data) + enc.finalize()
-    raise RuntimeError("Install pycryptodome or cryptography for AES-128-CBC")
+    return _openssl_aes_cbc(key16, iv16, data, True)
 
 
 def _aes_cbc_decrypt(key16: bytes, iv16: bytes, data: bytes) -> bytes:
@@ -162,7 +214,7 @@ def _aes_cbc_decrypt(key16: bytes, iv16: bytes, data: bytes) -> bytes:
     if _HazmatCipher is not None:
         dec = _HazmatCipher(_HazmatAlg.AES(key16), _HazmatModes.CBC(iv16)).decryptor()
         return dec.update(data) + dec.finalize()
-    raise RuntimeError("Install pycryptodome or cryptography for AES-128-CBC")
+    return _openssl_aes_cbc(key16, iv16, data, False)
 
 
 def compute_trailer_mac(frame_without_trailer: bytes, shared_token: str) -> bytes:
