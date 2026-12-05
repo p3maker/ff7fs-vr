@@ -1,7 +1,8 @@
 // FF7FS Quest host: runs inside the game process, from GameActivity.onCreate, before UE4 starts.
 //
 //  1. Installs the mod paks, Engine.ini and settings shipped in assets/ff7fs/mods.tar into the
-//     app's files/ dir, when the APK carries a new version of them (assets/ff7fs/mods.id).
+//     app's files/ dir, when the APK carries a new version of them (assets/ff7fs/mods.id), and
+//     links the DLC the prep app wrote into the game's OBB folder (link_obb_dlc).
 //  2. Points the game at the server: files/ff7fs_server_url.txt and mp_client.json (read by the
 //     Lua mod). files/ff7fs/server_url_override.txt, written by tools/quest_session.py serve,
 //     selects a server on the PC instead and skips step 3.
@@ -229,6 +230,99 @@ static void remove_retired(void) {
     }
 }
 
+// ---------------------------------------------------------------------------- DLC
+
+// The prep app (quest_prep/) copies the DLC, PersistentDownloadDir/ of the user's zip, into the
+// game's OBB folder: the one folder of the game another app may write. UE4 reads it from
+// files/PersistentDownloadDir/, so every pak is linked there (a symlink, not a second copy of
+// ~3 GB) and the small files (chunk manifests, PakRevisions.sav), which the game may rewrite,
+// are copied once. A pak already in files/ with the same size (a copy made by
+// tools/quest_session.py deploy --dlc) is replaced by the link, freeing its space.
+static char g_obb[PATH_MAX];
+static size_t g_obb_len;
+static int g_dlc_linked, g_dlc_copied, g_dlc_unreadable;
+
+static int copy_file(const char *src, const char *dst) {
+    int in = open(src, O_RDONLY | O_CLOEXEC);
+    if (in < 0) return -1;
+    char tmp[PATH_MAX];
+    snprintf(tmp, sizeof tmp, "%s.ff7fs_tmp", dst);
+    int out = (mkparents(dst) == 0) ? open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600) : -1;
+    int rc = out < 0 ? -1 : 0;
+    char buf[64 * 1024];
+    ssize_t n;
+    while (rc == 0 && (n = read(in, buf, sizeof buf)) != 0) {
+        if (n < 0 || write(out, buf, (size_t)n) != n) rc = -1;
+    }
+    close(in);
+    if (out >= 0 && close(out) != 0) rc = -1;
+    if (rc == 0 && rename(tmp, dst) != 0) rc = -1;
+    if (rc != 0) unlink(tmp);
+    return rc;
+}
+
+static int link_dlc_cb(const char *path, const struct stat *sb, int flag, struct FTW *ftw) {
+    (void)ftw;
+    if (flag == FTW_DNR || flag == FTW_NS) {
+        if (g_dlc_unreadable++ == 0) LOGW("cannot read %s (the prep app sets the DLC readable)", path);
+        return 0;
+    }
+    if (flag != FTW_F || strncmp(path, g_obb, g_obb_len) != 0 || path[g_obb_len] != '/') return 0;
+    char dst[PATH_MAX];
+    snprintf(dst, sizeof dst, "%s/%s", g_files, path + g_obb_len + 1);
+    struct stat have;
+    int exists = lstat(dst, &have) == 0;
+    size_t len = strlen(path);
+    if (len < 4 || strcmp(path + len - 4, ".pak") != 0) {  // small file: copy once
+        if (!exists) {
+            if (copy_file(path, dst) == 0) g_dlc_copied++;
+            else LOGW("copy %s: %s", path, strerror(errno));
+        }
+        return 0;
+    }
+    if (exists && S_ISLNK(have.st_mode)) {
+        char target[PATH_MAX];
+        ssize_t n = readlink(dst, target, sizeof target - 1);
+        if (n > 0) {
+            target[n] = '\0';
+            if (strcmp(target, path) == 0) return 0;  // already linked
+        }
+    } else if (exists && !(S_ISREG(have.st_mode) && have.st_size == sb->st_size)) {
+        LOGW("keeping %s: differs from the OBB copy", dst);
+        return 0;
+    }
+    char tmp[PATH_MAX];
+    snprintf(tmp, sizeof tmp, "%s.ff7fs_tmp", dst);
+    unlink(tmp);
+    if (mkparents(dst) != 0 || symlink(path, tmp) != 0 || rename(tmp, dst) != 0) {
+        LOGW("link %s: %s", dst, strerror(errno));
+        unlink(tmp);
+        return 0;
+    }
+    g_dlc_linked++;
+    return 0;
+}
+
+static int prune_dlc_cb(const char *path, const struct stat *sb, int flag, struct FTW *ftw) {
+    (void)sb; (void)ftw;
+    struct stat target;
+    if (flag == FTW_SL && stat(path, &target) != 0 && unlink(path) == 0) LOGI("removed dangling link %s", path);
+    return 0;
+}
+
+static void link_obb_dlc(void) {
+    if (!g_obb[0]) return;
+    char src[PATH_MAX], dst[PATH_MAX];
+    snprintf(src, sizeof src, "%s/PersistentDownloadDir", g_obb);
+    snprintf(dst, sizeof dst, "%s/PersistentDownloadDir", g_files);
+    if (access(src, R_OK) != 0) return;  // no DLC from the prep app (e.g. copied by deploy --dlc)
+    g_obb_len = strlen(g_obb);
+    nftw(src, link_dlc_cb, 16, FTW_PHYS);
+    nftw(dst, prune_dlc_cb, 16, FTW_PHYS);
+    LOGI("DLC from %s: %d paks linked, %d files copied, %d unreadable", src, g_dlc_linked, g_dlc_copied,
+         g_dlc_unreadable);
+}
+
 // ---------------------------------------------------------------------------- python
 
 typedef void (*config_init_fn)(PyConfig *);
@@ -316,13 +410,12 @@ static void set_server_env(void) {
     setenv("MSGPACK_PUREPYTHON", "1", 1);
 }
 
-static int get_paths(JNIEnv *env, jobject activity) {
+// activity.<getter>().getAbsolutePath() into out. Returns 0 on success.
+static int get_dir(JNIEnv *env, jobject activity, const char *getter, char *out, size_t size) {
     jclass cls = (*env)->GetObjectClass(env, activity);
-    jmethodID get_files = (*env)->GetMethodID(env, cls, "getFilesDir", "()Ljava/io/File;");
-    jmethodID get_assets = (*env)->GetMethodID(env, cls, "getAssets", "()Landroid/content/res/AssetManager;");
-    jobject dir = get_files ? (*env)->CallObjectMethod(env, activity, get_files) : NULL;
-    jobject assets = get_assets ? (*env)->CallObjectMethod(env, activity, get_assets) : NULL;
-    if ((*env)->ExceptionCheck(env) || !dir || !assets) {
+    jmethodID get = (*env)->GetMethodID(env, cls, getter, "()Ljava/io/File;");
+    jobject dir = get ? (*env)->CallObjectMethod(env, activity, get) : NULL;
+    if ((*env)->ExceptionCheck(env) || !dir) {
         (*env)->ExceptionClear(env);
         return -1;
     }
@@ -334,8 +427,20 @@ static int get_paths(JNIEnv *env, jobject activity) {
         return -1;
     }
     const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
-    snprintf(g_files, sizeof g_files, "%s", path);
+    snprintf(out, size, "%s", path);
     (*env)->ReleaseStringUTFChars(env, jpath, path);
+    return 0;
+}
+
+static int get_paths(JNIEnv *env, jobject activity) {
+    jclass cls = (*env)->GetObjectClass(env, activity);
+    jmethodID get_assets = (*env)->GetMethodID(env, cls, "getAssets", "()Landroid/content/res/AssetManager;");
+    jobject assets = get_assets ? (*env)->CallObjectMethod(env, activity, get_assets) : NULL;
+    if ((*env)->ExceptionCheck(env) || !assets || get_dir(env, activity, "getFilesDir", g_files, sizeof g_files) != 0) {
+        (*env)->ExceptionClear(env);
+        return -1;
+    }
+    if (get_dir(env, activity, "getObbDir", g_obb, sizeof g_obb) != 0) g_obb[0] = '\0';
     g_assets_ref = (*env)->NewGlobalRef(env, assets);
     g_assets = AAssetManager_fromJava(env, g_assets_ref);
     return g_assets ? 0 : -1;
@@ -351,6 +456,7 @@ JNIEXPORT void JNICALL Java_com_epicgames_ue4_GameActivity_ff7fsHostOnCreate(JNI
     }
     // Paks and Engine.ini must be in place before UE4 mounts them, so this part is synchronous.
     if (install_payload("mods", NULL) > 0) remove_retired();
+    link_obb_dlc();
 
     char override[512] = "";
     char path[PATH_MAX];

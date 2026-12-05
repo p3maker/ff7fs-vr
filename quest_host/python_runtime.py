@@ -138,8 +138,14 @@ def _package_members(rt: Path) -> dict[str, bytes]:
     return members
 
 
-def build_python_payload(catalog: Path, out_dir: Path = OUT_DIR) -> tuple[Path, dict[str, bytes]]:
-    """Write build/host/python.tar (+ python.id) and return (tar path, {lib name: bytes})."""
+CATALOG_MEMBER = "ff7fs/data/catalog.json"
+
+
+def python_base_members() -> tuple[dict[str, bytes], dict[str, bytes]]:
+    """({python.tar member: bytes} without the catalog, {APK library name: bytes}).
+
+    The Quest prep app carries these members as assets/prep/python_base.tar (also its own
+    Python) and adds the catalog it builds from the user's files (write_python_payload)."""
     rt = ensure_runtime()
     cfg = _manifest()
     members, libs = _stdlib_members(rt / "downloads" / cfg["url"].rsplit("/", 1)[1])
@@ -147,8 +153,23 @@ def build_python_payload(catalog: Path, out_dir: Path = OUT_DIR) -> tuple[Path, 
     for src in sorted((ROOT / "server").glob("*.py")):
         if src.name not in SERVER_SKIP:
             members[f"ff7fs/server/{src.name}"] = src.read_bytes()
-    members["ff7fs/data/catalog.json"] = catalog.read_bytes()
+    return members, libs
 
+
+def build_python_payload(catalog: Path, out_dir: Path = OUT_DIR) -> tuple[Path, dict[str, bytes]]:
+    """Write build/host/python.tar (+ python.id) and return (tar path, {lib name: bytes})."""
+    members, libs = python_base_members()
+    return write_python_payload(members, catalog.read_bytes(), out_dir), libs
+
+
+def read_tar_members(path: Path) -> dict[str, bytes]:
+    with tarfile.open(path, "r") as tf:
+        return {ti.name: tf.extractfile(ti).read() for ti in tf if ti.isfile()}
+
+
+def write_python_payload(base: dict[str, bytes], catalog: bytes, out_dir: Path = OUT_DIR) -> Path:
+    """python.tar = base members + catalog, in a fixed order (same inputs, same id)."""
+    members = {**base, CATALOG_MEMBER: catalog}
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tf:
         for name in sorted(members):  # deterministic: same inputs give the same id
@@ -162,8 +183,8 @@ def build_python_payload(catalog: Path, out_dir: Path = OUT_DIR) -> tuple[Path, 
     tar_path = out_dir / "python.tar"
     tar_path.write_bytes(data)
     (out_dir / "python.id").write_text(hashlib.sha256(data).hexdigest()[:32] + "\n", encoding="ascii")
-    print(f"[python_runtime] {tar_path.relative_to(ROOT)}: {len(members)} files, {len(data) / 1e6:.1f} MB", flush=True)
-    return tar_path, libs
+    print(f"[python_runtime] {tar_path.name}: {len(members)} files, {len(data) / 1e6:.1f} MB", flush=True)
+    return tar_path
 
 
 def python_include_dir() -> Path:

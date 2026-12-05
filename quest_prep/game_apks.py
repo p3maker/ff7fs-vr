@@ -64,13 +64,15 @@ def patched_classes2(dex: bytes, run_dextool: DexToolRunner, work: Path) -> byte
 
 
 def build_unsigned_splits(splits: dict[str, Path], libue4: bytes, libs: dict[str, bytes], assets: dict[str, bytes],
-                          out_dir: Path, run_dextool: DexToolRunner) -> dict[str, Path]:
+                          out_dir: Path, run_dextool: DexToolRunner, debuggable: bool = True,
+                          names: tuple[str, ...] = SPLIT_NAMES) -> dict[str, Path]:
     """splits: the three original split APKs; libs: lib/arm64-v8a/* to add (stored);
-    assets: assets/* to add to the base split (deflated). Returns {split name: unsigned APK}."""
+    assets: assets/* to add to the base split (deflated); names: the splits to write (an update
+    that keeps the installed obbassets skips it). Returns {split name: unsigned APK}."""
     out_dir.mkdir(parents=True, exist_ok=True)
     out: dict[str, Path] = {}
     with zipfile.ZipFile(splits[PACKAGE_APK]) as base:
-        manifest = patch_manifest_bytes(base.read("AndroidManifest.xml"))
+        manifest = patch_manifest_bytes(base.read("AndroidManifest.xml"), debuggable)
         dex2 = base.read(PATCHED_DEX)
     with tempfile.TemporaryDirectory(prefix="ff7fs_prep_dex_") as tmp:
         dex2 = patched_classes2(dex2, run_dextool, Path(tmp))
@@ -80,6 +82,8 @@ def build_unsigned_splits(splits: dict[str, Path], libue4: bytes, libs: dict[str
         "obbassets.apk": (set(), {}, {}, {}),
     }
     for name, (excluded, replaced, stored, deflated) in plan.items():
+        if name not in names:
+            continue
         target = out_dir / name.replace(".apk", ".unsigned.apk")
         rewrite_apk(splits[name], target, excluded, replaced, stored, deflated)
         bad = check_alignment(target)

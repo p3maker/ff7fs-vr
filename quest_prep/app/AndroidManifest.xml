@@ -16,8 +16,10 @@
 
     <application
         android:label="FF7FS VR Setup"
+        android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
-        android:extractNativeLibs="false">
+        android:extractNativeLibs="false"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -27,5 +29,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Restarts the main process once after "install apps" is granted (OBB folder access). -->
+        <activity
+            android:name=".RestartActivity"
+            android:exported="false"
+            android:process=":restart"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true" />
     </application>
 </manifest>

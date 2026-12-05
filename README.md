@@ -63,6 +63,24 @@ After a rebuild, `tools\quest_session.py install --no-obb` updates only the two 
 1.1 GB `obbassets` split already on the headset. Your profile and the server logs stay on the headset, in
 the game's private `files/ff7fs/userdata/`.
 
+### Building on the headset (FF7FS VR Setup)
+
+The **FF7FS VR Setup** app (`quest_prep/`) builds and installs the game on the headset itself, with no PC
+and no download:
+
+1. Install FF7FS VR Setup. Until it is published on SideQuest, build it with
+   `.\runtime\python\python.exe quest_prep\build_prep_app.py` (after step 3 above) and install
+   `build\prep\ff7fsvr.apk`.
+2. Copy `ff7fs-1.0.28-dlc.zip` into the `FF7FS` folder of the headset's storage.
+3. Open the app, allow access to all files and installing apps, and press **Build and install the game**.
+   It takes a few minutes; the first run also copies the DLC (about 3 GB).
+
+The app signs the game with its own key and keeps a copy in `FF7FS/ff7fs-game-key.p12`: keep it, because
+updating the game needs it. To update a game installed from a PC build, put that build's keystore,
+converted to PKCS#12 (`keytool -importkeystore ... -deststoretype PKCS12`, password `android`), in `FF7FS/`
+first. The game it builds is not `debuggable`, so `quest_session.py deploy` and `run-as` work only with a
+PC build.
+
 ---
 
 ## Status and limitations
@@ -80,8 +98,7 @@ What works:
 - `settings.ini` for graphics, Laya and gameplay options, built into the APK and applied on every deploy.
 
 Limitations:
-- A Windows PC is required to build and install the game. A SideQuest app that builds the game on the
-  headset from your files is planned but not available.
+- FF7FS VR Setup is not on SideQuest yet: today a Windows PC builds the app (or the game) once.
 - No online multiplayer over the internet.
 - Post-match reward amounts (XP, Gil, Moogle Medals, Season Pass stars) are **estimates**: the original
   formulas ran on the official server and were not preserved. Other reconstructed data is marked as
@@ -133,7 +150,7 @@ Additions that are not part of the original game, all optional:
 |---|:---:|---|
 | `native_vr/` | Yes | OpenXR module (`ff7fs_openxr.cpp`) and its NDK build script |
 | `quest_host/` | Yes | Module that installs the paks and runs the server inside the game; embedded Python build |
-| `quest_prep/` | Yes | Work in progress: the SideQuest app that will build the game on the headset (`ooz` build for reading the paks there) |
+| `quest_prep/` | Yes | FF7FS VR Setup, the SideQuest app that builds and installs the game on the headset (Java, JNI bridge to the embedded CPython, `ooz`, binary manifest editor, DexTool) |
 | `patches/` | Yes | Quest manifest/smali patch, `libUE4.so` patches, Quest `Engine.ini`, Lua diffs |
 | `mods/` | Yes | Lua modules written for this project and the pak/catalog builders |
 | `bootstrap/` | Yes | Tool downloads, key reading, `build_quest.py` |

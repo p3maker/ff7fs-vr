@@ -36,7 +36,9 @@ def _is_launcher_filter(f: Element) -> bool:
     return actions == ["android.intent.action.MAIN"] and cats == ["android.intent.category.LAUNCHER"]
 
 
-def patch_manifest_tree(root: Element) -> None:
+def patch_manifest_tree(root: Element, debuggable: bool = True) -> None:
+    """debuggable=True matches the PC build (patch_quest.py: adb run-as for development);
+    the prep app builds the game for players with debuggable=False."""
     assert root.name == "manifest", root.name
     app = _only(root.find_all("application"), "<application>")
 
@@ -49,8 +51,9 @@ def patch_manifest_tree(root: Element) -> None:
     for el in root.iter():
         a = el.attr("debuggable")
         if a is not None:
-            el.set("debuggable", True)
-    for name, value in (("debuggable", True), ("usesCleartextTraffic", True), ("isGame", True), ("appCategory", 0)):
+            el.set("debuggable", debuggable)
+    added = (("debuggable", True),) if debuggable else ()
+    for name, value in (*added, ("usesCleartextTraffic", True), ("isGame", True), ("appCategory", 0)):
         if app.attr(name) is None:
             app.set(name, value)
 
@@ -113,9 +116,9 @@ def patch_manifest_tree(root: Element) -> None:
     game.children.insert(game.children.index(lib_name) + 1, flt)
 
 
-def patch_manifest_bytes(data: bytes) -> bytes:
+def patch_manifest_bytes(data: bytes, debuggable: bool = True) -> bytes:
     doc = decode(data)
-    patch_manifest_tree(doc.root)
+    patch_manifest_tree(doc.root, debuggable)
     return encode(doc)
 
 

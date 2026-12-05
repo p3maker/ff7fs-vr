@@ -1,7 +1,7 @@
 {
   "source": "emulador-pc-git",
-  "source_revision": "c58e55aad01f4145a447680fe5b73b989dee7485",
-  "synced_at": "2026-12-05T14:28:36Z",
+  "source_revision": "253b961a902221c80b564a9d2dcdae5d15c54a23",
+  "synced_at": "2026-12-05T15:18:37Z",
   "note": "Do not edit these files here. Change them in emulador-pc-git and run tools/sync_from_pcgit.py.",
   "files": {
     ".gitattributes": "463162d966ab3b3bb08d5bddb6b5647645c6835af3c8499cde8b1bee1c8ed6c7",
@@ -26,7 +26,7 @@
     "mods/paks/build_native_bots_pak.py": "855f57a00fc3528caf6137c9ecb85a05d12c3a938abe917d0abac4cb91890dc9",
     "mods/paks/build_navmesh_pak.py": "d95dc4f5f937d85f75158152b85e85c8c46b9cc9b13c5f99b0b670ef25d816b3",
     "mods/paks/build_ptbr_pak.py": "425e6e852e12b70acd73f5bcf3e17465d1ad5042aade4ccd6217e880f803ceca",
-    "mods/paks/build_season_art_pak.py": "6466815841c88d395cd4e12b54815ec255c7ddff28acc9ad38ef42abdf63b030",
+    "mods/paks/build_season_art_pak.py": "089351d5016314afb32ef81edb03491685877c10e08c63e650f02754809cf3dc",
     "mods/paks/dump_masters.py": "21623a66fa8aaec5061ad1147e30cf23787abb6381ea1b354764922d2bc22b8c",
     "mods/paks/nested_pak.py": "5e0981b1232aa580182ad5eb529fdfebf67b7d388bfe3c74404f2ca63aec570c",
     "mods/paks/pak_v9.py": "1bc582b0a594b82492c3d53b77873ffe41188ef1d280b482931f6c23f826418d",

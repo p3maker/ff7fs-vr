@@ -147,6 +147,22 @@ def signing_config(jdk_bin: Path) -> tuple[Path, str, str]:
 
 # ---------------------------------------------------------------------------- stages
 
+def run_build_catalog() -> None:
+    """mods/paks/build_catalog.py run as a script in this process: the Quest prep app embeds
+    CPython and has no python executable to start."""
+    import runpy
+    script = ROOT / "mods" / "paks" / "build_catalog.py"
+    argv = sys.argv
+    sys.argv = [str(script)]
+    try:
+        runpy.run_path(str(script), run_name="__main__")
+    except SystemExit as exc:
+        if exc.code:
+            raise RuntimeError(f"build_catalog.py exited with {exc.code}") from exc
+    finally:
+        sys.argv = argv
+
+
 def build_native() -> tuple[Path, Path]:
     from native_vr.build_openxr import build_openxr
     return build_openxr()
@@ -272,7 +288,7 @@ def run_build(force: bool = False, skip_apks: bool = False) -> dict:
         from mods.paks.dump_masters import dump_all_masters
         dump_all_masters(xapk_path=xapk, dlc_path=dlc, verbose=False)
         build_asset_index(xapk_path=xapk, dlc_path=dlc)
-        subprocess.run([sys.executable, str(ROOT / "mods" / "paks" / "build_catalog.py")], check=True)
+        run_build_catalog()
         hashes["catalog"] = cat_sig
         save_stamp(stamp)
 

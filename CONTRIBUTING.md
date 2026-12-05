@@ -77,6 +77,11 @@ repositories.
   `local_paths.json`.
 - After a rebuild, `quest_session.py install --no-obb` reinstalls only the two small splits and keeps the
   1.1 GB `obbassets` split on the headset.
+- The prep app (`quest_prep/build_prep_app.py` → `build/prep/ff7fsvr.apk`) is signed with its own key,
+  `build/keystore/ff7fsvr-app.p12`, generated once and never committed: SideQuest and Android accept its
+  updates only with that key. Its optional icon and header image come from outside the repository
+  (`FF7FS_PREP_ICON`, `FF7FS_PREP_BANNER`). Check its pipeline on the PC with `quest_prep/prep_pipeline.py`
+  (see ARCHITECTURE.md, section 4) and its log with `adb logcat -s FF7FS_PREP python.stdout python.stderr`.
 - The server runs inside the game (`quest_host/`). To work on the server, run it on the PC instead:
   `quest_session.py serve` (USB) or `serve --lan`; `quest_session.py deploy` switches back.
 - Logs: in-game server and host module `adb logcat -s FF7FS_HOST python.stdout python.stderr` and

@@ -56,15 +56,23 @@ public final class SigningKey {
         gen.initialize(2048, new SecureRandom());
         KeyPair pair = gen.generateKeyPair();
         X509Certificate cert = selfSigned(pair, "CN=FF7FS Quest Local Preservation, O=Community, C=US");
+        SigningKey key = new SigningKey(pair.getPrivate(), cert);
+        key.save(p12, password);
+        return key;
+    }
+
+    /** Writes this key as a PKCS#12 file (alias ff7fs-quest, as the PC build's keystore). */
+    public void save(File p12, char[] password) throws IOException, GeneralSecurityException {
         KeyStore ks = KeyStore.getInstance("PKCS12");
         ks.load(null, null);
-        ks.setKeyEntry("ff7fs-quest", pair.getPrivate(), password, new java.security.cert.Certificate[] {cert});
+        ks.setKeyEntry("ff7fs-quest", privateKey, password, new java.security.cert.Certificate[] {certificate});
         File parent = p12.getParentFile();
         if (parent != null && !parent.isDirectory() && !parent.mkdirs()) throw new IOException("mkdir " + parent);
-        try (OutputStream out = new FileOutputStream(p12)) {
+        File tmp = new File(p12.getPath() + ".tmp");
+        try (OutputStream out = new FileOutputStream(tmp)) {
             ks.store(out, password);
         }
-        return new SigningKey(pair.getPrivate(), cert);
+        if (!tmp.renameTo(p12)) throw new IOException("rename " + tmp + " -> " + p12);
     }
 
     // ---------------------------------------------------------------- minimal X.509 v3 (DER)

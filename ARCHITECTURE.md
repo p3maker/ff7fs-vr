@@ -1,8 +1,8 @@
 # Architecture — FF7: The First Soldier on Meta Quest 3
 
-How the Quest 3 edition is built, installed and run. Today the game is built on a Windows PC and installed
-over USB; it then plays on the headset alone, with the server running inside the game. A SideQuest app
-that builds the game on the headset itself is planned.
+How the Quest 3 edition is built, installed and run. The game is built on a Windows PC and installed over
+USB, or built and installed on the headset itself by the FF7FS VR Setup app (section 4) from the same zip.
+Either way it plays on the headset alone, with the server running inside the game.
 
 ---
 
@@ -83,7 +83,7 @@ Every stage is hash-tracked in `build/.provisioned.json`, so a second run only r
 5. **APK splits.** The base APK is decoded with apktool and patched:
    - `patches/apk/patch_base.py` (shared): removes AppGuard and hides UE4's auxiliary `EditText`;
    - `patches/apk/patch_quest.py`: Quest/OpenXR manifest entries, `debuggable` (`run-as`, used by
-     `deploy --dlc` and to read logs), cleartext traffic to the local server, and `GameActivity.smali`
+     `deploy --dlc` and to read logs; the headset build of section 4 leaves it out), cleartext traffic to the local server, and `GameActivity.smali`
      changes that load the OpenXR and host libraries, call `ff7fsHostOnCreate` and `ff7fsVrOnCreate`
      before UE4 starts, and open the Quest overlay keyboard.
 
@@ -98,11 +98,52 @@ External tools that fail on non-ASCII Windows paths run inside `%TEMP%`.
 
 ---
 
-## 4. Runtime on the headset
+## 4. Building on the headset (`quest_prep/`, FF7FS VR Setup)
+
+The prep app `io.github.p3maker.ff7fsvr` runs the build of section 3 on the Quest, from the user's zip in
+`/sdcard/FF7FS/`. `quest_prep/build_prep_app.py` builds it on the PC without Gradle (`aapt2`, `javac`, `d8`).
+It carries no game file: CPython for Android and the build scripts of this repository (`assets/prep/`),
+and the OpenXR, host and CPython libraries built on the PC (`lib/arm64-v8a/`). Only what does not run on
+Android is replaced:
+
+| On the PC | On the headset |
+|---|---|
+| Oodle DLL (paks) | `libooz.so`: ooz (GPL-3.0) + SIMDe (MIT), identical output on every Oodle block of the main pak |
+| `cryptography` (pak AES) | CPython's OpenSSL through `ctypes` |
+| apktool | `axml.py` + `manifest_quest.py` edit the binary manifest; `DexTool` (smali/baksmali) rebuilds only the two patched classes of `classes2.dex`; `resources.arsc` and `res/` stay as shipped |
+| PowerShell (Season art, pak `9977`) | `SeasonArt.java` (Android Canvas): same shapes, colors and positions |
+| `zipalign`, `apksigner` | `apk_zip.py`, apksig (Apache-2.0) |
+| `adb install-multiple`, `deploy --dlc` | `PackageInstaller` session; DLC copied into the game's OBB folder |
+
+Flow (`MainActivity`):
+1. Permissions: all files access and installing apps. Android opens another app's OBB folder only to a
+   process started after the install permission was granted, so the app restarts once
+   (`RestartActivity`).
+2. The zip: `FF7FS/ff7fs-1.0.28-dlc.zip`.
+3. The game's signing key: `files/keys/game.p12`, imported from a `.p12` in `FF7FS/` (e.g. the keystore of
+   a PC build) or generated once, with a copy in `FF7FS/ff7fs-game-key.p12`. Android updates an installed
+   app only with the key that signed it; a game signed by another key must be uninstalled by the user.
+4. `quest_prep/prep_pipeline.py` in the embedded CPython (`jni/ff7fs_prep.c`; the `_ff7fs_prep.call`
+   module reaches Java for DexTool and the Season art): stages 1–3 of section 3, `mods.tar`, `python.tar`
+   (the base carried in the app + the catalog built on the headset), the `libUE4.so` patches and the splits
+   (`game_apks.py`), without `debuggable`.
+5. The DLC (`PersistentDownloadDir/` of the zip) is copied into `Android/obb/<game>/` (resumable) and made
+   readable by the game, which runs under another uid.
+6. Signed with apksig and installed: an update keeps the installed `obbassets` split
+   (`MODE_INHERIT_EXISTING`); a first install also writes and signs it.
+
+On the PC, `prep_pipeline.py --apk build/prep/ff7fsvr.apk --zip game/ff7fs-1.0.28-dlc.zip --full --debuggable`
+writes splits byte-identical to those of `game_apks.py` on the PC build.
+
+---
+
+## 5. Runtime on the headset
 
 - **Host module (`quest_host/ff7fs_host.c`).** Called from `GameActivity.onCreate` before UE4:
   1. extracts `mods.tar` into `files/` when `mods.id` changed (synchronously, so UE4 mounts the new paks)
-     and deletes retired paks;
+     and deletes retired paks; links each DLC pak the prep app wrote into the game's OBB folder into
+     `files/PersistentDownloadDir/` (a symlink; a same-size copy left by `deploy --dlc` is replaced) and
+     copies the small DLC files once;
   2. writes the server URL (`files/ff7fs_server_url.txt`, `files/mp_client.json`,
      `http://127.0.0.1:18080`), read by the Lua mod's `ConnectionManager.lua`;
   3. sets the server's `FF7FS_*` environment variables and starts a thread (8 MB stack) that extracts
@@ -125,12 +166,13 @@ External tools that fail on non-ASCII Windows paths run inside `%TEMP%`.
     `ff7fs_settings.ini` (all from `mods.tar`);
   - `ff7fs/`: the extracted CPython, `server/` and `data/catalog.json`; `ff7fs/userdata/`: the player
     profile (SQLite) and `logs/requests.jsonl`;
-  - `PersistentDownloadDir/`: the 35 DLC paks, copied once by `tools/quest_session.py deploy --dlc`
-    (resumable; the XAPK in the same zip stays on the PC).
+  - `PersistentDownloadDir/`: the 35 DLC paks: links to `Android/obb/<game>/PersistentDownloadDir/`
+    (written by the prep app), or copies made by `tools/quest_session.py deploy --dlc` (resumable; the
+    XAPK in the same zip stays on the PC).
 
 ---
 
-## 5. Network
+## 6. Network
 
 | Mode | How | Server listens on | Game URL |
 |---|---|---|---|

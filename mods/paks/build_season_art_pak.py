@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Callable
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -332,8 +333,16 @@ def _find_optional_season_source(season: int) -> Path | None:
     return None
 
 
+# Draws one 580x512 atlas as BGRA bytes (straight alpha) from (season, SEASON_THEMES entry,
+# preview PNG path or None). None = the PowerShell/System.Drawing script above (Windows). The
+# Meta Quest prep app, which has no PowerShell, sets one that draws the same atlas with Android's Canvas.
+SEASON_RENDERER: Callable[[int, dict, Path | None], bytes] | None = None
+
+
 def _render_season_bgra(season: int, preview_png: Path | None = None) -> bytes:
     theme = SEASON_THEMES[season]
+    if SEASON_RENDERER is not None:
+        return SEASON_RENDERER(season, theme, preview_png)
     ar, ag, ab = theme["accent"]
     dr, dg, db = theme["accent_dark"]
     blr, blg, blb = theme["btn_left"]
