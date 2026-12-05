@@ -20,14 +20,11 @@ mods/paks/pak_v9.py loads it when there is no Oodle DLL (FF7FS_OOZ_LIB or libooz
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
-import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,8 +32,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from bootstrap import toolchain  # noqa: E402
+from quest_prep.prep_tools import fetch, manifest  # noqa: E402
 
-MANIFEST = ROOT / "bootstrap" / "runtime_manifest.json"
 COMPAT = ROOT / "quest_prep" / "ooz_compat.h"
 OUT = ROOT / "build" / "prep" / "libooz.so"
 CLI_MARKER = "// The decompressor will write outside of the target buffer."
@@ -49,24 +46,11 @@ int ooz_decompress(const uint8_t *src, size_t src_len, uint8_t *dst, size_t dst_
 
 
 def _manifest() -> dict:
-    return json.loads(MANIFEST.read_text(encoding="utf-8"))["ooz"]
+    return manifest("ooz")
 
 
 def _fetch(url: str, sha256: str, dest: Path) -> bytes:
-    if dest.is_file():
-        data = dest.read_bytes()
-        if hashlib.sha256(data).hexdigest() == sha256:
-            return data
-    print(f"[build_ooz] Downloading {url.rsplit('/', 1)[1]}...", flush=True)
-    req = urllib.request.Request(url, headers={"User-Agent": "ff7fs-quest-bootstrap"})
-    with urllib.request.urlopen(req) as resp:
-        data = resp.read()
-    digest = hashlib.sha256(data).hexdigest()
-    if digest != sha256:
-        raise RuntimeError(f"SHA-256 mismatch for {url}: {digest} != {sha256}")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(data)
-    return data
+    return fetch(url, sha256, dest, tag="build_ooz")
 
 
 def sources() -> dict[str, bytes]:

@@ -164,5 +164,41 @@
       "sha256": "59068edc3420e75c5ff85ecfd80a77196fb3a151227a666cc20abb313a5360bf",
       "member": "simde-amalgamated-0.8.2/x86/sse2.h"
     }
+  },
+  "smali": {
+    "version": "3.0.10",
+    "license": "smali/baksmali/dexlib2: BSD-3-Clause (Google); ANTLR 3 runtime: BSD-3-Clause; Guava: Apache-2.0",
+    "note": "Disassembles and assembles the two patched game classes without apktool (quest_prep/java/DexTool.java). Downloaded into runtime/smali/.",
+    "dest": "smali",
+    "jars": [
+      {
+        "url": "https://dl.google.com/android/maven2/com/android/tools/smali/smali/3.0.10/smali-3.0.10.jar",
+        "sha256": "b54c34f7a1b769b1e637f8a26909c68f399c273f3e5cde3e308e91107c135305"
+      },
+      {
+        "url": "https://dl.google.com/android/maven2/com/android/tools/smali/smali-baksmali/3.0.10/smali-baksmali-3.0.10.jar",
+        "sha256": "7d6578dfe5c44f1984b64268e91834432b0942d49e08186a501039dd92b58213"
+      },
+      {
+        "url": "https://dl.google.com/android/maven2/com/android/tools/smali/smali-dexlib2/3.0.10/smali-dexlib2-3.0.10.jar",
+        "sha256": "688dee6a46962a4dd1774b64be926534b0b6504bfd5d5c9f89c0f5af284f50c1"
+      },
+      {
+        "url": "https://dl.google.com/android/maven2/com/android/tools/smali/smali-util/3.0.10/smali-util-3.0.10.jar",
+        "sha256": "cc2ef8349765644e4b15371f2c9f77d69b5412a094a38fe5fd992a124b7322fe"
+      },
+      {
+        "url": "https://repo1.maven.org/maven2/org/antlr/antlr-runtime/3.5.2/antlr-runtime-3.5.2.jar",
+        "sha256": "ce3fc8ecb10f39e9a3cddcbb2ce350d272d9cd3d0b1e18e6fe73c3b9389c8734"
+      },
+      {
+        "url": "https://repo1.maven.org/maven2/com/google/guava/guava/31.1-android/guava-31.1-android.jar",
+        "sha256": "32ac2ed709d96d278b5d2e3e5cea178fa4939939c525fb647532f013308db309"
+      },
+      {
+        "url": "https://repo1.maven.org/maven2/com/google/guava/failureaccess/1.0.1/failureaccess-1.0.1.jar",
+        "sha256": "a171ee4c734dd2da837e4b16be9df4661afab72a41adaf31eb84dfdaf936ca26"
+      }
+    ]
   }
 }
