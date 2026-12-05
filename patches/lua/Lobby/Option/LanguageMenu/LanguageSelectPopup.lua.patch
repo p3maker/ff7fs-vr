@@ -1,0 +1,14 @@
+--- a/Lobby/Option/LanguageMenu/LanguageSelectPopup.lua
++++ b/Lobby/Option/LanguageMenu/LanguageSelectPopup.lua
+@@ -42,8 +42,11 @@
+ 			self._langaugeTable = { LangaugeType.JA }
+ 		else
+ 
++			-- [FF7FS local preservation] Unlock official Portuguese (Brazil) and Japanese alongside EN/KO
+ 			self._langaugeTable = {
+ 				LangaugeType.EN,
++				LangaugeType.PT,
++				LangaugeType.JA,
+ 				LangaugeType.KO,
+ 			}
+ 		end

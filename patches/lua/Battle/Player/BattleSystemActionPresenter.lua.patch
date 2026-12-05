@@ -1,0 +1,41 @@
+--- a/Battle/Player/BattleSystemActionPresenter.lua
++++ b/Battle/Player/BattleSystemActionPresenter.lua
+@@ -13,6 +13,11 @@
+ 
+ 		self._systemActionView = systemActionView
+ 		self._systemActionView:addListener( "optionButton", "OnPressed", handler( self, self.onPressedOptionButton ) )
++
++		-- [FF7FS local preservation] Bind Battle HUD "BOT ON/OFF" switch next to Settings gear (only when Laya = ON)
++		if self._systemActionView.isUIRef ~= nil and self._systemActionView:isUIRef( "ff7fsHudBotToggleButton" ) then
++			self._systemActionView:addListener( "ff7fsHudBotToggleButton", "OnPressed", handler( self, self.onPressedFf7fsHudBotToggle ) )
++		end
+ 
+ 		self._battleDataStore = battleDataStore
+ 		self._battlePlayerDataStore = battlePlayerDataStore
+@@ -47,6 +52,26 @@
+ 			self._debugMenu = nil
+ 			self._debugMenuHandler = nil
+ 		end
++	end
++
++	-----------------------------------------------------
++	-- [FF7FS local preservation] Toggle Laya Player Autopilot ("BOT ON/OFF") from Battle HUD
++	-----------------------------------------------------
++	function MyClass:onPressedFf7fsHudBotToggle()
++
++		local okReq, layaMod = pcall( require, "System/LayaDirector" )
++		if not okReq or type( layaMod ) ~= "table" or layaMod.togglePlayerBot == nil then
++			return
++		end
++		local newState = layaMod.togglePlayerBot()
++		if self._systemActionView ~= nil and self._systemActionView.ff7fsUpdateBotToggleVisual ~= nil then
++			self._systemActionView:ff7fsUpdateBotToggleVisual( newState )
++		end
++		pcall( function()
++			if SoundManager and SoundManager.getInstance then
++				SoundManager.getInstance():playSe( Define.SoundSeId.DECIDE )
++			end
++		end )
+ 	end
+ 
+ 	-----------------------------------------------------

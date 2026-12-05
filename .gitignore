@@ -1,0 +1,44 @@
+# =============================================================================
+# FF7FS Meta Quest 3 preservation — .gitignore
+# Never commit game archives, extracted assets, keys or downloaded runtimes.
+# =============================================================================
+
+# User-supplied copyrighted game dumps (only game/README.md is tracked)
+game/*
+!game/README.md
+
+# Locally generated build artifacts (APKs, paks, catalog, keystores)
+build/
+dist/
+
+# Server saves, multiplayer DB and logs (FF7FS_USERDATA_DIR default) and optional Laya model
+userdata/
+models/
+
+# Machine-specific tool paths (see bootstrap/toolchain.py)
+local_paths.json
+
+# Android / Gradle outputs
+.gradle/
+**/build/
+local.properties
+*.iml
+.idea/
+
+# Third-party toolchains downloaded on demand (NDK, OpenXR SDK, Python for Android)
+runtime/
+
+# Python caches
+__pycache__/
+*.pyc
+
+# Hard safety nets against accidental commits of game assets or secrets
+*.xapk
+*.apk
+*.aab
+*.obb
+*.pak
+*.so
+*.jks
+*.keystore
+keys.txt

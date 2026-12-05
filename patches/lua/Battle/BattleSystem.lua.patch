@@ -1,0 +1,2749 @@
+--- a/Battle/BattleSystem.lua
++++ b/Battle/BattleSystem.lua
+@@ -7,11 +7,17 @@
+ local MyClass = Global.BattleSystem
+ 	MyClass.WAIT_RETIRE_DOWNED_PLAYER_ANNOUNCE_TIME = 2
+ 	MyClass.ZOMBIE_IMITATION = 20002
++	-- [FF7FS local preservation] UE defaults for RegisterNavigationInvoker (cm).
++	MyClass.FF7FS_NAV_INVOKER_RADIUS = 3000
++	MyClass.FF7FS_NAV_INVOKER_REMOVAL = 5000
+ 
+ 	-----------------------------------------------------
+ 	-- ctor
+ 	-----------------------------------------------------
+ 	function MyClass:ctor( scene )
++
++		-- [FF7FS local preservation] Automatically enable 6DoF 3D VR when entering Battle/Training
++		if ff7fsSetVrBattleMode then ff7fsSetVrBattleMode( true ) end
+ 
+ 		self._scene = scene
+ 
+@@ -86,12 +92,33 @@
+ 
+ 		self._tickHandler = handler( self,self.tick )
+ 		TickFrameManager.getInstance():registerTickFunc( Define.TickFramePriority.SCENE, self._tickHandler )
++
++		-- [FF7FS local preservation] Track match start time & result snapshot flag for persistent post-battle rewards
++		self._ff7fsMatchStartTime = os.clock()
++		self._ff7fsResultSaved = false
++		self._ff7fsFixedRank = 0
+ 	end
+ 
+ 	-----------------------------------------------------
+ 	-- dispose
+ 	-----------------------------------------------------
+ 	function MyClass:dispose()
++
++		-- [FF7FS local preservation] Save post-battle score snapshot before teardown if not already saved
++		if not self._ff7fsResultSaved then
++			pcall( self.ff7fsSaveBattleResultSnapshot, self, "dispose", nil )
++		end
++
++		-- [FF7FS local preservation] Release optional LayaDirector inputs on match exit
++		if Global.LayaDirector ~= nil then pcall( Global.LayaDirector.disposeBattle, self ) end
++		-- [FF7FS local preservation] Ensure VR UI Cursor Mode, B-button hook, First-Person & Comfort Spectator camera are cleaned up when leaving Battle
++		pcall( self.ff7fsCleanupVrBButtonHook, self )
++		pcall( self.ff7fsCleanupVrUiCursorMode, self )
++		pcall( self.ff7fsCleanupVrFirstPerson, self )
++		pcall( self.ff7fsCleanupVrSpecCam, self )
++
++		-- [FF7FS local preservation] Return automatically to 2D Cinema when leaving Battle/Training
++		if ff7fsSetVrBattleMode then ff7fsSetVrBattleMode( false ) end
+ 
+ 		self._announceFunction = nil
+ 		self._battleEventFunction = nil
+@@ -133,8 +160,1424 @@
+ 	-----------------------------------------------------
+ 	-- tick
+ 	-----------------------------------------------------
++	-- [FF7FS local preservation] Audit native BR bots and supply navigation invokers.
++	-- Counts and announcements are owned by the game; never synthesize either here.
+ 	function MyClass:tick( dt )
+-
++		self._ff7fsBotClock = ( self._ff7fsBotClock or 0 ) + dt
++		-- [FF7FS local preservation] Signal multiplayer server once ListenServer map is ticking cleanly
++		if not self._ff7fsHostReadySent and self._ff7fsBotClock >= 2.0 then
++			self._ff7fsHostReadySent = true
++			if ConnectionManager and ConnectionManager.getInstance then
++				pcall( function() ConnectionManager.getInstance():notifyMatchHostReady() end )
++			end
++		end
++
++		-- [FF7FS local preservation] Poll VR Battle UI Cursor Mode (Left Menu), First-Person VR (R3) & Comfort Spectator 3P (R3x2) at ~20 Hz
++		if self._ff7fsBotClock >= ( self._ff7fsVrUiNextTick or 0 ) then
++			self._ff7fsVrUiNextTick = self._ff7fsBotClock + 0.05
++			pcall( self.ff7fsUpdateVrUiCursorMode, self )
++			pcall( self.ff7fsUpdateVrFirstPerson, self )
++			pcall( self.ff7fsUpdateVrSpecCam, self )
++		end
++
++		-- [FF7FS local preservation] Enforce hidden opacity at 72 Hz while VR HUD is OFF so newly triggered
++		-- tutorial/HUD UMG animations never flash over clean 3D VR.
++		if not self._ff7fsVrUiCursorOn and not self._ff7fsWasFullScreen2D then
++			pcall( self.ff7fsApplyVrFixedHudVisibility, self, false, false )
++		end
++
++		-- [FF7FS local preservation] Signal gun ADS/scope zoom to libff7fs_openxr.so AND apply instantaneous 72 Hz
++		-- direct left-controller aim rotation (0 ms stick lag even on 4x/8x sniper scopes, works in both 1P & 3P VR!)
++		if ff7fsSetVrAdsActive then
++			local isGunAds = false
++			local curPlayer = nil
++			pcall( function()
++				local ps = UEDataStore.getPlayerState()
++				curPlayer = ( ps ~= nil ) and ps:GetCurrentCharacter() or nil
++				if isValid( curPlayer ) then
++					if curPlayer.IsOnADSView ~= nil and curPlayer:IsOnADSView( true ) == true then
++						isGunAds = true
++					elseif curPlayer.bIsAim == true then
++						isGunAds = true
++					end
++				end
++			end )
++			ff7fsSetVrAdsActive( isGunAds )
++
++			if isGunAds and isValid( curPlayer ) and ff7fsReadVrAdsTarget then
++				local adsOn, tgtPitch, tgtYaw = ff7fsReadVrAdsTarget()
++				if adsOn and tgtPitch ~= nil and tgtYaw ~= nil then
++					pcall( function()
++						local rot = FRotator( tgtPitch, tgtYaw, 0.0 )
++						local pc = UEDataStore.getPlayerController()
++						if isValid( pc ) and pc.SetControlRotation ~= nil then
++							pc:SetControlRotation( rot )
++						end
++						local rm = ( curPlayer.GetRideMode ~= nil ) and curPlayer:GetRideMode() or nil
++						local isPass = ( rm == EStRideMode.Car_Passenger_L or rm == EStRideMode.Car_Passenger_R
++							or rm == EStRideMode.SportsCar_Passenger_L or rm == EStRideMode.SportsCar_Passenger_R
++							or rm == EStRideMode.Helicopter_Passenger or rm == EStRideMode.Chokobo_Passenger )
++						if not isPass then
++							curPlayer:K2_SetActorRotation( FRotator( 0.0, tgtYaw, 0.0 ), false )
++						elseif isValid( curPlayer.Mesh ) then
++							local actRot = curPlayer:K2_GetActorRotation()
++							local saved = ( self._ff7fsVrFpSavedChar == curPlayer ) and self._ff7fsVrFpSaved or nil
++							if actRot ~= nil and saved ~= nil and saved.meshRelRot ~= nil then
++								local aimYawRel = ( ( tgtYaw - actRot.Yaw + 180.0 ) % 360.0 ) - 180.0
++								local base = saved.meshRelRot
++								curPlayer.Mesh:K2_SetRelativeRotation( FRotator( base.Pitch, base.Yaw + aimYawRel, base.Roll ), false, FHitResult(), true )
++							end
++						end
++						curPlayer.ActorDirection = tgtYaw
++						curPlayer.GoalActorYaw = tgtYaw
++						if not isPass and curPlayer.SetFreeMoveDirection ~= nil then
++							pcall( function() curPlayer:SetFreeMoveDirection( tgtYaw, true ) end )
++						end
++						if isValid( curPlayer.SpringArm ) then
++							-- StPlayerCharacter_BP uses SpringArm.RelativeRotation directly as world (Pitch, Yaw)
++							-- (bInheritYaw=false in 3P, bAbsoluteRotation=true in 1P). Calling K2_SetWorldRotation
++							-- after K2_SetActorRotation(tgtYaw) subtracted ActorYaw and zeroed RelativeRotation.Yaw!
++							curPlayer.SpringArm:K2_SetRelativeRotation( rot, false, FHitResult(), true )
++						end
++					end )
++				end
++			end
++		end
++
++		-- [FF7FS local preservation] While a pickup/loot-box item list is open, use Right Stick vertical
++		-- to scroll up/down the list (camera pitch locked in C++, horizontal camera turns normally!)
++		pcall( self.ff7fsUpdateVrPickupListNav, self, dt )
++
++		-- [FF7FS local preservation] Enforce First-Person camera every frame (72 Hz) so StPlayerCharacter_BP's
++		-- CameraTick() never pulls SpringArm back to 3rd-person arm length (~250 cm) in Shipping builds.
++		if self._ff7fsVrFpActive then
++			pcall( self.ff7fsEnforceVrFirstPersonFrame, self )
++		end
++
++		-- [FF7FS local preservation] VR Melee (B): immediately snap camera behind the character's back
++		-- so the player always faces the enemy head-on during melee strikes & MeleeAimLock combos.
++		if not self._ff7fsVrSpecActive then
++			pcall( self.ff7fsUpdateVrMeleeBehindCamera, self, dt )
++		end
++
++		-- [FF7FS local preservation] Optional Laya AI mode (completely bypassed when Lobby 'Laya' switch is OFF)
++		local layaMod = Global.LayaDirector or select( 2, pcall( require, "System/LayaDirector" ) )
++		if type( layaMod ) == "table" and layaMod.isEnabled ~= nil and layaMod.isEnabled() then
++			pcall( layaMod.tickBattle, self, dt, false )
++		end
++
++		-- [FF7FS local preservation] Enforce VR Comfort Spectator 3P Camera AFTER Laya tick (72 Hz) so the
++		-- camera stays pulled back, world-locked, and 100% immune to bot turning/aiming/recoil!
++		if self._ff7fsVrSpecActive then
++			pcall( self.ff7fsEnforceVrSpecCamFrame, self, dt )
++		end
++
++		-- [FF7FS local preservation] Low-poly FF7 hero Body Skin -> full Legend hero on landing
++		pcall( self.ff7fsUpdateLegendSkinTransform, self )
++
++		if self._ff7fsBotClock < ( self._ff7fsBotNextTick or 0 ) then return end
++		self._ff7fsBotNextTick = self._ff7fsBotClock + 1
++		local ok, err = pcall( self.ff7fsUpdateNativeBots, self )
++		if not ok then
++			self._ff7fsBotNextTick = self._ff7fsBotClock + 20
++			ff7fsLog( "[NativeBots] update failed: " .. tostring( err ) )
++		end
++
++		-- [FF7FS local preservation] The old Lua match event director (single-event lottery, direct boss spawn,
++		-- map markers, Bahamut visibility override) was removed: phenomena/bosses are driven by the game's own
++		-- ExtraMission / MonsterSpawn / OrnamentSpawn systems and the official 1.0.28 DataTables.
++		-- [FF7FS local preservation] DEVELOPMENT ONLY: settings.ini force_event_timing = landing
++		pcall( self.ff7fsDevForceOnLanding, self )
++		-- [FF7FS local preservation] Buster Sword (Mimic) ornaments: settings.ini [Gameplay] buster_sword
++		local okBs, errBs = pcall( self.ff7fsUpdateBusterSwordOrnaments, self )
++		if not okBs and not self._ff7fsBusterSwordErrLogged then
++			self._ff7fsBusterSwordErrLogged = true
++			ff7fsLog( "[BusterSword] update failed: " .. tostring( errBs ) )
++		end
++		-- [FF7FS local preservation] Lift buried metal CrashBoxes / TreasureBoxes / PickupItems onto streamed ground
++		pcall( self.ff7fsSnapBuriedLootToGround, self )
++	end
++
++	-- [FF7FS local preservation] Fixed HUD views on BattleMainUIWindow that are selectively hidden when
++	-- Left Menu HUD is OFF. Dynamic/interactive views (loot box pickup lists, death boxes, Chocobo Stop
++	-- icons, open door/chest prompts, vending machines, revive, crosshair/scope, popups) are NEVER hidden!
++	local FF7FS_FIXED_HUD_VIEWS = {
++		"_virtualJoyStickView",
++		"_battleActionAttackIconView",
++		"_playerInfoView",
++		"_inventoryActionView",
++		"_summonActionView",
++		"_infoView",
++		"_trainingInfoView",
++		"_battleMapWidget",
++		"_battleCompassView",
++		"_battleActionLookAroundView",
++		"_voiceChatView",
++		"_battleChatView",
++		"_battleMissionView",
++		"_systemActionView",
++		"_battleSightseeingView",
++		"_battleControlInfoView",
++		"_battleVariantInfoView",
++		"_battleGSView",
++		"_battleDMWView",
++		"_bikeButtonActionView",
++		"_bikeHandleActionView",
++		"_bikeJoystickActionView",
++		"_carButtonActionView",
++		"_carHandleActionView",
++		"_carJoyStickActionView",
++		"_passengerView",
++		"_chocoboActionView",
++		"_helicopterActionView",
++		"_helicopterPassengerActionView",
++		"_hoverActionView",
++		"_vehicleJumpOffView",
++		-- Tutorial views on BattleMainUIWindow (show/hide together with VR Left Menu HUD)
++		"_battleTutorialView",
++		"_battleTutorialDescriptionView",
++		"_battleTutorialUICustomJoystickView",
++		"_battleTutorialUICustomAimModeView",
++		"_battleTutorialUICustomConfirmView",
++	}
++
++	-- Inside BattleActionView (_actionView), hide ONLY fixed permanent buttons; keep ALL dynamic
++	-- contextual icons (multiActionPanel for Chocobo Stop/chests, rideButton/rideDriverButton,
++	-- doorCanvasPanel, treasureOpen, raiseCanvasPanel, accessImitationPanel, resetFollowButton) visible!
++	local FF7FS_FIXED_ACTION_WIDGETS = {
++		"jumpButton",
++		"jumpGamePadImage",
++		"jumpGamePadNormalCanvasPanel",
++		"crouchButton",
++		"crouchOrProneOrDodgeGamePadImage",
++		"crouchOrProneOrdodgeGamePadNormalCanvasPanel",
++		"sprintButton",
++		"aimModeTouchPanel",
++		"aimModeImage",
++		"reloadCanvasPanel",
++		"reloadButtonPanel",
++		"reloadButton",
++		"unableReloadImage",
++		"reloadButtonAttention",
++		"chargeButton",
++		"chargedImage",
++		"chargeRing",
++		"chargeEF",
++		"mpIconPanel",
++		"attackIconSlot_1",
++		"attackIconSlot_2",
++		"attacklGamePadNormalCanvasPanel_1",
++		"attacklGamePadNormalCanvasPanel_2",
++		"meleeAttackButton",
++		"meleeAtackGamePadImage",
++		"meleeAttaclNormalCanvasPanel",
++		"signalTouchPanel",
++		"signalImage",
++		"signalDoubleTapButton",
++		"signalPadImage",
++		"emoteButton",
++		"directionSlot",
++	}
++
++	function MyClass:ff7fsFindBattleMainUIWindow()
++		local wm = WindowManager.getInstance()
++		if wm == nil or wm._windowList == nil then return nil end
++		for _, win in pairs( wm._windowList ) do
++			if win ~= nil and ( win.__cname == "BattleMainUIWindow" or ( win._playerInfoView ~= nil and win._actionView ~= nil ) ) then
++				return win
++			end
++		end
++		return nil
++	end
++
++	function MyClass:ff7fsApplyVrFixedHudVisibility( hudVisible, forceRestore )
++		local win = self:ff7fsFindBattleMainUIWindow()
++		if win == nil then return end
++		local targetOpacity = hudVisible and 1.0 or 0.0
++		local function applyViewOpacity( view )
++			if view == nil then return end
++			local root = ( view._uiRef ~= nil ) and view._uiRef.rootUMG or nil
++			if root == nil and view.getRoot ~= nil then
++				local ok, r = pcall( function() return view:getRoot() end )
++				if ok then root = r end
++			end
++			if isValid( root ) and root.SetRenderOpacity ~= nil then
++				if not hudVisible or forceRestore then
++					pcall( function() root:SetRenderOpacity( targetOpacity ) end )
++				end
++			end
++		end
++
++		for _, viewField in ipairs( FF7FS_FIXED_HUD_VIEWS ) do
++			applyViewOpacity( win[ viewField ] )
++		end
++
++		-- Also hide/show all standalone tutorial overlays owned by BattleTutorialPresenter
++		-- (messages, step target banners, button highlight rings/callouts, touch guide, signal label)
++		local tp = win._battleTutorialPresenter
++		if tp ~= nil then
++			applyViewOpacity( tp._battleTutorialMessageView )
++			applyViewOpacity( tp._battleTutorialBasicStepTargetView )
++			applyViewOpacity( tp._buttonEmphasisEffectView )
++			applyViewOpacity( tp._battleTutorialBasicTouchGuideView )
++			applyViewOpacity( tp._battleTutorialBasicSignalMessageView )
++			if tp._buttonEmphasisEffectViews ~= nil then
++				for _, v in ipairs( tp._buttonEmphasisEffectViews ) do
++					applyViewOpacity( v )
++				end
++			end
++			if tp._buttonEmphasisMessageViews ~= nil then
++				for _, v in ipairs( tp._buttonEmphasisMessageViews ) do
++					applyViewOpacity( v )
++				end
++			end
++		end
++
++		local av = win._actionView
++		if av ~= nil and av._uiRef ~= nil then
++			for _, refName in ipairs( FF7FS_FIXED_ACTION_WIDGETS ) do
++				local w = av._uiRef[ refName ]
++				if isValid( w ) and w.SetRenderOpacity ~= nil then
++					if not hudVisible or forceRestore then
++						pcall( function() w:SetRenderOpacity( targetOpacity ) end )
++					end
++				end
++			end
++		end
++	end
++
++	-- [FF7FS local preservation] Detect active Tutorial instructions / Training Objectives / UI custom modals
++	-- in both TutorialBasic (Training scenario) and TutorialMatch (Midgar with instructor).
++	function MyClass:ff7fsGetTutorialPromptState( win )
++		if win == nil then return false, false, nil end
++		local function isViewShown( v )
++			if v == nil then return false end
++			if v._isShowing == true then return true end
++			if v.getVisible ~= nil then
++				local ok, vis = pcall( function() return v:getVisible() end )
++				if ok and vis == true then return true end
++			end
++			return false
++		end
++		local function readTextRef( v, refName )
++			if v == nil or v.getText == nil then return "" end
++			local ok, t = pcall( function() return v:getText( refName ) end )
++			return ( ok and t ~= nil ) and tostring( t ) or ""
++		end
++
++		local descOpen = isViewShown( win._battleTutorialDescriptionView )
++		local aimOpen  = isViewShown( win._battleTutorialUICustomAimModeView )
++		local joyOpen  = isViewShown( win._battleTutorialUICustomJoystickView )
++		local confOpen = isViewShown( win._battleTutorialUICustomConfirmView )
++		local hasModal = descOpen or aimOpen or joyOpen
++
++		local tp = win._battleTutorialPresenter
++		local msgOpen, msgTxt = false, ""
++		local tgtOpen, tgtTxt = false, ""
++		local tipsOpen = false
++		local touchOpen = false
++		local emphCount = 0
++		if tp ~= nil then
++			msgOpen = isViewShown( tp._battleTutorialMessageView )
++			if msgOpen then msgTxt = readTextRef( tp._battleTutorialMessageView, "messageText" ) end
++			tgtOpen = isViewShown( tp._battleTutorialBasicStepTargetView )
++			if tgtOpen then tgtTxt = readTextRef( tp._battleTutorialBasicStepTargetView, "targetText" ) end
++			tipsOpen = isViewShown( tp._battleTutorialTipsView )
++			touchOpen = isViewShown( tp._battleTutorialBasicTouchGuideView )
++			if tp._buttonEmphasisEffectView ~= nil and tp._buttonEmphasisEffectView._isPlaying then
++				emphCount = emphCount + 1
++			end
++			if tp._buttonEmphasisEffectViews ~= nil then
++				emphCount = emphCount + #tp._buttonEmphasisEffectViews
++			end
++			if tp._buttonEmphasisMessageViews ~= nil then
++				emphCount = emphCount + #tp._buttonEmphasisMessageViews
++			end
++		end
++
++		local hasPrompt = hasModal or confOpen or msgOpen or tgtOpen or tipsOpen or touchOpen or ( emphCount > 0 )
++		if not hasPrompt then
++			return false, false, nil
++		end
++		local sig = table.concat( {
++			descOpen and "D1" or "D0",
++			aimOpen and "A1" or "A0",
++			joyOpen and "J1" or "J0",
++			confOpen and "C1" or "C0",
++			msgOpen and ( "M:" .. msgTxt ) or "M0",
++			tgtOpen and ( "T:" .. tgtTxt ) or "T0",
++			tipsOpen and "P1" or "P0",
++			touchOpen and "G1" or "G0",
++			"E" .. tostring( emphCount ),
++		}, "|" )
++		return true, hasModal, sig
++	end
++
++	-- [FF7FS local preservation] Toggle fixed HUD visibility + world-anchored gaze mouse pointer via Left Menu
++	-- WITHOUT locking character movement/camera, while keeping ALL dynamic in-game popups visible at all times!
++	function MyClass:ff7fsUpdateVrUiCursorMode()
++		-- Auto-switch full-screen 2D Battle windows (Briefing Map / Result) to 2D Cinema
++		local winName = ""
++		pcall( function() winName = WindowManager.getInstance():getCurrentWindowName() or "" end )
++		if ff7fsSetVrBattleMode then
++			local isFullScreen2D = ( winName == "BattleBriefingWindow"
++				or winName == "BattleControlBriefingWindow"
++				or winName == "BattleVariantBriefingWindow"
++				or winName == "BattleResultWindow" )
++			ff7fsSetVrBattleMode( not isFullScreen2D )
++			if isFullScreen2D then
++				self._ff7fsWasFullScreen2D = true
++				return
++			elseif self._ff7fsWasFullScreen2D then
++				self._ff7fsWasFullScreen2D = false
++				pcall( function()
++					local iam2 = InputActionManager.getInstance()
++					if iam2 ~= nil and not ( ff7fsIsVrUiCursorMode and ff7fsIsVrUiCursorMode() ) then
++						iam2:setGamePadMouseMode( false )
++					end
++					import( "WidgetBlueprintLibrary" ).SetFocusToGameViewport()
++				end )
++			end
++		end
++
++		if not ff7fsReadVrUiCursorMode then return end
++		local wantHud = ff7fsReadVrUiCursorMode()
++		local iam = InputActionManager.getInstance()
++
++		-- [FF7FS local preservation] Auto-show VR HUD whenever Tutorial instructions / Training Objectives
++		-- appear (TutorialBasic or TutorialMatch) so they never glitch or lock the 1P VR camera while hidden!
++		local tutWin = self:ff7fsFindBattleMainUIWindow()
++		local hasTutPrompt, hasTutModal, tutSig = self:ff7fsGetTutorialPromptState( tutWin )
++		self._ff7fsVrTutorialModalOpen = hasTutModal
++		if hasTutPrompt then
++			local isNewPrompt = ( tutSig ~= self._ff7fsLastTutPromptSig )
++			if isNewPrompt then
++				self._ff7fsLastTutPromptSig = tutSig
++			end
++			local nowClk = self._ff7fsBotClock or 0
++			local needAutoOpen = ( not wantHud ) and ( isNewPrompt or ( hasTutModal and nowClk >= ( self._ff7fsTutAutoOpenNext or 0 ) ) )
++			if needAutoOpen and ff7fsRequestVrUiCursorMode then
++				self._ff7fsTutAutoOpenNext = nowClk + 0.35
++				ff7fsRequestVrUiCursorMode( true )
++				wantHud = true
++				ff7fsLog( "[VR_UI] Tutorial instruction/objectives active -> auto-showing VR HUD (" .. tostring( tutSig ) .. ")" )
++			end
++		else
++			self._ff7fsLastTutPromptSig = nil
++		end
++
++		if wantHud ~= ( self._ff7fsVrUiCursorOn == true ) then
++			self._ff7fsVrUiCursorOn = wantHud
++			if ff7fsSetVrUiCursorActiveFlag then ff7fsSetVrUiCursorActiveFlag( wantHud ) end
++
++			-- Show or hide ONLY the fixed HUD widgets (never hide dynamic loot boxes, Chocobo Stop icons, doors, etc.!)
++			pcall( self.ff7fsApplyVrFixedHudVisibility, self, wantHud, true )
++
++			if wantHud then
++				if iam ~= nil then
++					-- Enable visible mouse cursor + A-button click, then immediately switch ViewportClient
++					-- from SetGamePadMouseMode's FInputModeUIOnly to FInputModeGameAndUI so Left Stick,
++					-- Right Stick, camera, shooting & movement stay 100% unlocked!
++					pcall( function() iam:setGamePadMouseMode( true, false ) end )
++				end
++				pcall( function()
++					local pc = UEDataStore.getPlayerController()
++					local wbl = import( "WidgetBlueprintLibrary" )
++					if isValid( pc ) and wbl ~= nil then
++						if wbl.SetInputMode_GameAndUIEx ~= nil then
++							wbl.SetInputMode_GameAndUIEx( pc, nil, 0, false )
++						elseif wbl.SetInputMode_GameAndUI ~= nil then
++							wbl.SetInputMode_GameAndUI( pc, nil, false, false )
++						end
++						wbl.SetFocusToGameViewport()
++						pc.bShowMouseCursor = true
++					end
++				end )
++				ff7fsLog( "[VR_UI] Fixed HUD SHOWN (free-pitch anchored, gaze cursor ON, GameAndUI unlocked)" )
++			else
++				if iam ~= nil and ( winName == "BattleMainUIWindow" or winName == "" ) then
++					pcall( function() iam:setGamePadMouseMode( false ) end )
++				end
++				pcall( function()
++					local pc = UEDataStore.getPlayerController()
++					local wbl = import( "WidgetBlueprintLibrary" )
++					if isValid( pc ) and wbl ~= nil and ( winName == "BattleMainUIWindow" or winName == "" ) then
++						if wbl.SetInputMode_GameOnly ~= nil then
++							wbl.SetInputMode_GameOnly( pc )
++						end
++						pc.bShowMouseCursor = false
++					end
++					if wbl ~= nil then wbl.SetFocusToGameViewport() end
++				end )
++				ff7fsLog( "[VR_UI] Fixed HUD HIDDEN (dynamic interactive UI stays visible)" )
++			end
++		elseif wantHud then
++			-- Keep gaze mouse cursor enabled AND GameAndUI unlocked while fixed HUD is open
++			if iam ~= nil and not iam:isGamePadMouseMode() then
++				pcall( function() iam:setGamePadMouseMode( true, false ) end )
++				pcall( function()
++					local pc = UEDataStore.getPlayerController()
++					local wbl = import( "WidgetBlueprintLibrary" )
++					if isValid( pc ) and wbl ~= nil and ( winName == "BattleMainUIWindow" or winName == "" ) then
++						if wbl.SetInputMode_GameAndUIEx ~= nil then
++							wbl.SetInputMode_GameAndUIEx( pc, nil, 0, false )
++						end
++						wbl.SetFocusToGameViewport()
++						pc.bShowMouseCursor = true
++					end
++				end )
++			end
++		else
++			-- Keep fixed HUD + tutorial overlays hidden even if views finished initializing slightly after battle start
++			pcall( self.ff7fsApplyVrFixedHudVisibility, self, false, false )
++			-- Prevent tutorial presenters (e.g. UICustomAimMode) from leaving gamepad mouse mode locked while VR HUD is hidden
++			if iam ~= nil and iam:isGamePadMouseMode() and ( winName == "BattleMainUIWindow" or winName == "" ) then
++				pcall( function() iam:setGamePadMouseMode( false ) end )
++				pcall( function()
++					local pc = UEDataStore.getPlayerController()
++					local wbl = import( "WidgetBlueprintLibrary" )
++					if isValid( pc ) and wbl ~= nil then
++						if wbl.SetInputMode_GameOnly ~= nil then
++							wbl.SetInputMode_GameOnly( pc )
++						end
++						pc.bShowMouseCursor = false
++						wbl.SetFocusToGameViewport()
++					end
++				end )
++			end
++		end
++	end
++
++	function MyClass:ff7fsUpdateVrPickupListNav( dt )
++		local win = self:ff7fsFindBattleMainUIWindow()
++		local activePres = nil
++		if win ~= nil then
++			if win._battleDeathBoxPresenter ~= nil and win._battleDeathBoxPresenter._pickupItemInputLayerIndex ~= nil then
++				activePres = win._battleDeathBoxPresenter
++			elseif win._battlePickupItemPresenter ~= nil and win._battlePickupItemPresenter._pickupItemInputLayerIndex ~= nil then
++				activePres = win._battlePickupItemPresenter
++			end
++		end
++		local isOpen = ( activePres ~= nil )
++		if ff7fsSetVrPickupListOpen then ff7fsSetVrPickupListOpen( isOpen ) end
++		if not isOpen then
++			self._ff7fsPickupDir = 0
++			self._ff7fsPickupRepeatTimer = 0
++			return
++		end
++
++		if not ff7fsReadVrPickupRsyDir then return end
++		local dir = ff7fsReadVrPickupRsyDir()
++		if dir == 0 then
++			self._ff7fsPickupDir = 0
++			self._ff7fsPickupRepeatTimer = 0
++			return
++		end
++
++		local stepNow = false
++		if dir ~= ( self._ff7fsPickupDir or 0 ) then
++			self._ff7fsPickupDir = dir
++			self._ff7fsPickupRepeatTimer = 0.28
++			stepNow = true
++		else
++			self._ff7fsPickupRepeatTimer = ( self._ff7fsPickupRepeatTimer or 0 ) - ( dt or 0.014 )
++			if self._ff7fsPickupRepeatTimer <= 0 then
++				self._ff7fsPickupRepeatTimer = 0.13
++				stepNow = true
++			end
++		end
++
++		if stepNow then
++			local pressedEvt = ( EInputEvent ~= nil and EInputEvent.IE_Pressed ) or 0
++			if dir > 0 and activePres.onInputPickupItemCurrentSelectMoveUp ~= nil then
++				pcall( function() activePres:onInputPickupItemCurrentSelectMoveUp( pressedEvt ) end )
++			elseif dir < 0 and activePres.onInputPickupItemCurrentSelectMoveDown ~= nil then
++				pcall( function() activePres:onInputPickupItemCurrentSelectMoveDown( pressedEvt ) end )
++			end
++		end
++	end
++
++	function MyClass:ff7fsCleanupVrUiCursorMode()
++		if ff7fsSetVrPickupListOpen then ff7fsSetVrPickupListOpen( false ) end
++		self._ff7fsPickupDir = 0
++		self._ff7fsPickupRepeatTimer = 0
++		if ff7fsSetVrUiCursorActiveFlag then ff7fsSetVrUiCursorActiveFlag( false ) end
++		pcall( self.ff7fsApplyVrFixedHudVisibility, self, true, true )
++		local iam = InputActionManager.getInstance()
++		if self._ff7fsVrUiCursorOn then
++			self._ff7fsVrUiCursorOn = false
++			if iam ~= nil then
++				pcall( function() iam:setGamePadMouseMode( false ) end )
++			end
++		end
++	end
++
++	-- [FF7FS local preservation] Simple VR First-Person Camera (toggled by R3):
++	-- 1. Places camera cleanly at the character's head (TargetArmLength=0, CameraDistanceToHideMesh=NaN, 5 cm near plane).
++	-- 2. Hides ONLY the separate head/face/hair/backbling meshes via SetOwnerNoSee(true), keeping the full body below
++	--    the neck intact (no HideBoneByName / ShowMaterialSection) and forcing AlwaysTickPoseAndRefreshBones so UE4
++	--    never freezes idle/movement animations when the camera is inside the head bounds.
++	local FF7FS_HEAD_MESH_GETTERS = {
++		"GetHeadMesh",
++		"GetFaceMesh",
++		"GetEyesMesh",
++		"GetEyebrowsMesh",
++		"GetMouthMesh",
++		"GetNoseMesh",
++		"GetHairMesh",
++		"GetNeckMesh",
++		"GetHeadAttachmentMesh",
++		"GetFaceAttachmentMesh",
++		"GetBackBlingMesh",
++		"GetBackBlingMeshEffect",
++		"GetFacialMeshComponent",
++	}
++
++	-- [FF7FS local preservation] Unified-mesh Legend/Imitation characters (Cloud, Zack, Sephiroth, etc.) do not use
++	-- separate modular Barracks head/hair components, so in 1P VR we hide C_Head_a (and any top-level hair roots)
++	-- via HideBoneByName while keeping C_Neck_a unscaled so the 1P SpringArm socket stays rock-steady!
++	local FF7FS_IMITATION_HEAD_BONES = {
++		"C_Head_a",
++		"C_FaceBase_a",
++		"hair_a", "hair_b", "hair_c", "hair_d", "hair_e", "hair_f", "hair_g", "hair_h",
++		"B_HairM_a", "L_Hair_a", "R_Hair_a", "C_Hair_a_Phy",
++	}
++
++	function MyClass:ff7fsSetHeadOnlyHidden( player, hideHead )
++		if not isValid( player ) then return 0 end
++		local count = 0
++		for _, getterName in ipairs( FF7FS_HEAD_MESH_GETTERS ) do
++			pcall( function()
++				local fn = player[ getterName ]
++				if fn ~= nil then
++					local comp = fn( player )
++					if isValid( comp ) then
++						comp:SetOwnerNoSee( hideHead )
++						count = count + 1
++					end
++				end
++			end )
++		end
++
++		-- Fallback for unified-mesh Imitation/Legend heroes (Cloud, Zack, Sephiroth, etc.): hide/unhide head & hair bones!
++		local isImit = false
++		pcall( function()
++			if type( player.IsImitation ) == "function" and player:IsImitation() == true then isImit = true end
++		end )
++		if isImit or count == 0 then
++			pcall( function()
++				local mesh = player.Mesh
++				if not isValid( mesh ) then return end
++				local pboNone = ( EPhysBodyOp ~= nil and EPhysBodyOp.PBO_None ) or 0
++				for _, bName in ipairs( FF7FS_IMITATION_HEAD_BONES ) do
++					local idx = ( mesh.GetBoneIndex ~= nil ) and mesh:GetBoneIndex( bName ) or -1
++					if idx ~= nil and idx >= 0 then
++						if hideHead then
++							if mesh.HideBoneByName ~= nil then
++								mesh:HideBoneByName( bName, pboNone )
++								count = count + 1
++							end
++						else
++							if mesh.UnHideBoneByName ~= nil then
++								mesh:UnHideBoneByName( bName )
++								count = count + 1
++							end
++						end
++					end
++				end
++			end )
++		end
++		return count
++	end
++
++	-- [FF7FS local preservation] Apply or restore 75% body transparency (opacity 0.25) in 1P VR when looking down > 50 deg
++	function MyClass:ff7fsSetVrLookDownTransparency( player, faded )
++		if not isValid( player ) then return end
++		local alpha = 0.25
++		if not faded then
++			local inStealth = false
++			pcall( function() inStealth = ( player.bIsStealthOwner == true ) end )
++			alpha = inStealth and 0.5 or 1.0
++		end
++		local usedFn = "none"
++		pcall( function()
++			if player.SetDitherMesh ~= nil then
++				player:SetDitherMesh( alpha )
++				usedFn = "SetDitherMesh"
++			elseif isValid( player.Mesh ) and player.Mesh.SetScalarParameterValueOnMaterials ~= nil then
++				player.Mesh:SetScalarParameterValueOnMaterials( "DitherOpacityMask", alpha )
++				usedFn = "SetScalarParam"
++			end
++		end )
++		local n = self._ff7fsVrLookDownLogCount or 0
++		if n < 6 then
++			self._ff7fsVrLookDownLogCount = n + 1
++			ff7fsLog( string.format( "[VR_FP] lookDownFade=%s alpha=%.2f fn=%s", tostring( faded ), alpha, usedFn ) )
++		end
++	end
++
++	function MyClass:ff7fsEnforceVrFirstPersonFrame()
++		local player = self._ff7fsVrFpChar
++		if not isValid( player ) then return end
++
++		-- Pause 1P camera/body overrides while a blocking tutorial modal (Training Objectives / AimMode / Joystick)
++		-- or game pause is active, so it can never twist or lock the 1P camera.
++		local gamePaused = false
++		pcall( function()
++			if CommonUtility ~= nil and CommonUtility.isGamePaused ~= nil then
++				gamePaused = ( CommonUtility.isGamePaused() == true )
++			end
++		end )
++		if self._ff7fsVrTutorialModalOpen or gamePaused then
++			self._ff7fsVrPrevCtrlYaw = nil
++			self._ff7fsVrPrevBodyYaw = nil
++			return
++		end
++
++		local rideMode = nil
++		pcall( function()
++			if player.GetRideMode ~= nil then rideMode = player:GetRideMode() end
++		end )
++		local isPassenger = ( rideMode == EStRideMode.Car_Passenger_L
++			or rideMode == EStRideMode.Car_Passenger_R
++			or rideMode == EStRideMode.SportsCar_Passenger_L
++			or rideMode == EStRideMode.SportsCar_Passenger_R
++			or rideMode == EStRideMode.Helicopter_Passenger
++			or rideMode == EStRideMode.Chokobo_Passenger )
++		local isDriver = ( rideMode == EStRideMode.Car_Driver
++			or rideMode == EStRideMode.SportsCar_Driver
++			or rideMode == EStRideMode.Bike_Driver
++			or rideMode == EStRideMode.Helicopter_Driver
++			or rideMode == EStRideMode.Chokobo_Driver
++			or rideMode == EStRideMode.Hoverboard_Driver )
++
++		-- Let native ADSViewComponent own the camera when aiming down gun sights/scope
++		local inAds = false
++		pcall( function()
++			if player.IsOnADSView ~= nil then inAds = ( player:IsOnADSView( true ) == true ) end
++		end )
++		if inAds then
++			-- Restore base mesh yaw & full opacity while aiming down sights, and reset yaw lock history
++			self._ff7fsVrPrevCtrlYaw = nil
++			self._ff7fsVrPrevBodyYaw = nil
++			if self._ff7fsVrLookDownFaded then
++				self._ff7fsVrLookDownFaded = false
++				self:ff7fsSetVrLookDownTransparency( player, false )
++			end
++			if isPassenger then
++				-- In a car/vehicle passenger seat during ADS, keep the passenger mesh & weapon tracking aim yaw
++				pcall( function()
++					local sa = player.SpringArm
++					local saved = ( self._ff7fsVrFpSavedChar == player ) and self._ff7fsVrFpSaved or nil
++					if isValid( sa ) and isValid( player.Mesh ) and saved ~= nil and saved.meshRelRot ~= nil then
++						local camRot = sa:K2_GetComponentRotation()
++						local actRot = player:K2_GetActorRotation()
++						if camRot ~= nil and actRot ~= nil then
++							local aimYawRel = ( ( camRot.Yaw - actRot.Yaw + 180.0 ) % 360.0 ) - 180.0
++							local base = saved.meshRelRot
++							player.Mesh:K2_SetRelativeRotation( FRotator( base.Pitch, base.Yaw + aimYawRel, base.Roll ), false, FHitResult(), true )
++						end
++					end
++				end )
++			elseif self._ff7fsVrMeshCorr ~= nil and math.abs( self._ff7fsVrMeshCorr ) > 0.1 then
++				self._ff7fsVrMeshCorr = 0.0
++				local saved = ( self._ff7fsVrFpSavedChar == player ) and self._ff7fsVrFpSaved or nil
++				if saved ~= nil and saved.meshRelRot ~= nil and isValid( player.Mesh ) then
++					pcall( function()
++						player.Mesh:K2_SetRelativeRotation( saved.meshRelRot, false, FHitResult(), true )
++					end )
++				end
++			end
++			return
++		end
++
++		-- SpringArm is physically attached directly to player.Mesh socket "C_Neck_a" in UE4's scene graph
++		-- (0 ms animation/sprint lag!). TargetOffset (0,0,6) (+8 cm in C++ = +14 cm above C_Neck_a) sits right
++		-- at anatomical eye height so looking down doesn't clip inside the torso/collar.
++		local neckWorldUp = FVector( 0, 0, 6.0 )
++
++		-- Override StPlayerCharacter_BP's CameraTick() lerp endpoints AND live SpringArm properties every frame
++		-- NOTE: 0x60146ac checks (distSq <= CameraDistanceToHideMesh^2) using ARM64 `fcmp + cset ls`!
++		-- IEEE-754 NaN (0/0) makes `fcmp` unordered so `cset ls` is ALWAYS 0 (false) at armLen=0.
++		pcall( function()
++			player.CameraDistanceToHideMesh = 0 / 0
++			player.Camera_ToLength = FVector2D( 0, 0 )
++			player.Camera_ToRootHeight = FVector2D( 0, 0 )
++			player.Camera_FromSocketOffs = FVector( 0, 0, 0 )
++			player.Camera_ToSocketOffs = FVector( 0, 0, 0 )
++			player.ToSocketOffset2 = 0
++			player.Camera_FromTargetOffs = neckWorldUp
++			player.Camera_ToTargetOffs = neckWorldUp
++		end )
++		pcall( function()
++			if player.SetCharacterMeshHidden ~= nil then
++				player:SetCharacterMeshHidden( "CharacterNearCamera", false, true )
++			end
++		end )
++		pcall( function()
++			local sa = player.SpringArm
++			if isValid( sa ) then
++				-- Keep SpringArm attached to C_Neck_a if anything re-parented it
++				if isValid( player.Mesh ) and sa.GetAttachParent ~= nil and sa:GetAttachParent() ~= player.Mesh then
++					local snapRule = ( EAttachmentRule ~= nil and EAttachmentRule.SnapToTarget ) or 2
++					local keepWorldRule = ( EAttachmentRule ~= nil and EAttachmentRule.KeepWorld ) or 1
++					sa:K2_AttachToComponent( player.Mesh, "C_Neck_a", snapRule, keepWorldRule, keepWorldRule, false )
++				end
++				if sa.SetAbsolute ~= nil and not sa.bAbsoluteRotation then
++					pcall( function() sa:SetAbsolute( false, true, false ) end )
++				end
++				if sa.K2_SetRelativeLocation ~= nil then
++					pcall( function() sa:K2_SetRelativeLocation( FVector( 0, 0, 0 ), false, FHitResult(), true ) end )
++				end
++				sa.TargetArmLength = 0
++				sa.SocketOffset = FVector( 0, 0, 0 )
++				sa.SocketOffset2 = FVector( 0, 0, 0 )
++				sa.TargetOffset = neckWorldUp
++				sa.AdjustOffset = 0
++				sa.bDoDynamicZOffset = false
++				sa.bDoCollisionTest = false
++				sa.bEnableCameraLag = false
++				sa.bEnableCameraRotationLag = false
++				sa.CameraLagMaxDistance = 0.0
++			end
++		end )
++		if isPassenger then
++			-- [FF7FS local preservation] Car / Vehicle Passenger Seat in 1P VR:
++			-- The actor root is bolted to the vehicle seat, so NEVER fight the car with K2_SetActorRotation
++			-- or snap SpringArm back to car yaw. Instead, sync ControlRotation to SpringArm aim (driving
++			-- native AimOffset vertical pitch + bullet trajectory) and swivel player.Mesh yaw 360 deg
++			-- so the passenger's arms & weapon physically follow the aim reticle in real time!
++			self._ff7fsVrPrevCtrlYaw = nil
++			self._ff7fsVrPrevBodyYaw = nil
++			self._ff7fsVrWasRiding = true
++			pcall( function()
++				local sa = player.SpringArm
++				local saved = ( self._ff7fsVrFpSavedChar == player ) and self._ff7fsVrFpSaved or nil
++				if isValid( sa ) then
++					local camRot = sa:K2_GetComponentRotation()
++					local actRot = player:K2_GetActorRotation()
++					if camRot ~= nil then
++						local pc = UEDataStore.getPlayerController()
++						if isValid( pc ) and pc.SetControlRotation ~= nil then
++							pc:SetControlRotation( camRot )
++						end
++						player.ActorDirection = camRot.Yaw
++						player.GoalActorYaw = camRot.Yaw
++						if actRot ~= nil and isValid( player.Mesh ) and saved ~= nil and saved.meshRelRot ~= nil then
++							local aimYawRel = ( ( camRot.Yaw - actRot.Yaw + 180.0 ) % 360.0 ) - 180.0
++							local base = saved.meshRelRot
++							player.Mesh:K2_SetRelativeRotation( FRotator( base.Pitch, base.Yaw + aimYawRel, base.Roll ), false, FHitResult(), true )
++							self._ff7fsVrMeshCorr = aimYawRel
++						end
++					end
++				end
++			end )
++		elseif isDriver then
++			-- Driver seat in 1P VR: keep hands on the steering wheel (base meshRelRot) and let SpringArm look freely
++			self._ff7fsVrPrevCtrlYaw = nil
++			self._ff7fsVrPrevBodyYaw = nil
++			self._ff7fsVrWasRiding = true
++			if self._ff7fsVrMeshCorr ~= nil and math.abs( self._ff7fsVrMeshCorr ) > 0.1 then
++				self._ff7fsVrMeshCorr = 0.0
++				local saved = ( self._ff7fsVrFpSavedChar == player ) and self._ff7fsVrFpSaved or nil
++				if saved ~= nil and saved.meshRelRot ~= nil and isValid( player.Mesh ) then
++					pcall( function()
++						player.Mesh:K2_SetRelativeRotation( saved.meshRelRot, false, FHitResult(), true )
++					end )
++				end
++			end
++		else
++			if self._ff7fsVrWasRiding then
++				self._ff7fsVrWasRiding = false
++				self._ff7fsVrPrevCtrlYaw = nil
++				self._ff7fsVrPrevBodyYaw = nil
++				self._ff7fsVrMeshCorr = 0.0
++			end
++			-- Full two-way yaw lock between character body and SpringArm camera (with SetAbsolute(false,true,false)
++			-- and post-write re-read so rotating the body can NEVER feed back into SpringArm world yaw!):
++			--  - When user turns headset or Right Stick (|dCam| > 0.4), lock character body yaw to curCamYaw!
++			--  - When character body turns on its own (|dBody| > 0.4: turning, melee, dodge, climb), lock SpringArm world yaw
++			--    to curBodyYaw so the VR camera rotates together with the body!
++			pcall( function()
++				local sa = player.SpringArm
++				if isValid( sa ) then
++					local camRot = sa:K2_GetComponentRotation()
++					local actRot = player:K2_GetActorRotation()
++					if camRot ~= nil and actRot ~= nil then
++						local curCamYaw = camRot.Yaw
++						local curBodyYaw = actRot.Yaw
++						if self._ff7fsVrPrevCtrlYaw ~= nil and self._ff7fsVrPrevBodyYaw ~= nil then
++							local dCam = ( ( curCamYaw - self._ff7fsVrPrevCtrlYaw + 180.0 ) % 360.0 ) - 180.0
++							local dBody = ( ( curBodyYaw - self._ff7fsVrPrevBodyYaw + 180.0 ) % 360.0 ) - 180.0
++							if math.abs( dCam ) > 0.04 then
++								player:K2_SetActorRotation( FRotator( actRot.Pitch, curCamYaw, actRot.Roll ), false )
++								player.ActorDirection = curCamYaw
++								player.GoalActorYaw = curCamYaw
++								if player.SetFreeMoveDirection ~= nil then
++									pcall( function() player:SetFreeMoveDirection( curCamYaw, true ) end )
++								end
++							elseif math.abs( dBody ) > 0.04 then
++								sa:K2_SetWorldRotation( FRotator( camRot.Pitch, curBodyYaw, camRot.Roll ), false, FHitResult(), true )
++							else
++								local diff = ( ( curCamYaw - curBodyYaw + 180.0 ) % 360.0 ) - 180.0
++								if math.abs( diff ) > 0.6 then
++									local vel = isValid( player.CharacterMovement ) and player.CharacterMovement.Velocity or nil
++									local speedSq = ( vel ~= nil ) and ( vel.X * vel.X + vel.Y * vel.Y ) or 0
++									if speedSq < 225.0 then
++										player:K2_SetActorRotation( FRotator( actRot.Pitch, curCamYaw, actRot.Roll ), false )
++										player.ActorDirection = curCamYaw
++										player.GoalActorYaw = curCamYaw
++										if player.SetFreeMoveDirection ~= nil then
++											pcall( function() player:SetFreeMoveDirection( curCamYaw, true ) end )
++										end
++									else
++										sa:K2_SetWorldRotation( FRotator( camRot.Pitch, curBodyYaw, camRot.Roll ), false, FHitResult(), true )
++									end
++								end
++							end
++						end
++						-- Re-read actual post-write yaws so our own adjustments can NEVER trigger next frame!
++						local postCam = sa:K2_GetComponentRotation()
++						local postAct = player:K2_GetActorRotation()
++						self._ff7fsVrPrevCtrlYaw = ( postCam ~= nil ) and postCam.Yaw or curCamYaw
++						self._ff7fsVrPrevBodyYaw = ( postAct ~= nil ) and postAct.Yaw or curBodyYaw
++					end
++				end
++			end )
++			-- Counter-rotate player.Mesh visually so sideways combat stances (e.g. Ninja idle twisted ~45+ deg CW)
++			-- always square the chest/shoulders cleanly to 0 deg straight ahead with your forward gaze!
++			pcall( function()
++				local mesh = player.Mesh
++				local saved = ( self._ff7fsVrFpSavedChar == player ) and self._ff7fsVrFpSaved or nil
++				if isValid( mesh ) and saved ~= nil and saved.meshRelRot ~= nil then
++					local pL = mesh:GetSocketLocation( "L_Shoulder_a" )
++					local pR = mesh:GetSocketLocation( "R_Shoulder_a" )
++					local actRot = player:K2_GetActorRotation()
++					if pL ~= nil and pR ~= nil and actRot ~= nil then
++						local rx = pR.X - pL.X
++						local ry = pR.Y - pL.Y
++						if ( rx * rx + ry * ry ) > 4.0 then
++							-- UE4 LH Z-up: ChestForward = Right x Up = (ry, -rx)
++							local chestYaw = math.deg( math.atan( -rx, ry ) )
++							local err = ( ( chestYaw - actRot.Yaw + 180.0 ) % 360.0 ) - 180.0
++							local curCorr = self._ff7fsVrMeshCorr or 0.0
++							local nextCorr = curCorr - err * 0.30
++							if nextCorr > 75.0 then nextCorr = 75.0 end
++							if nextCorr < -75.0 then nextCorr = -75.0 end
++							self._ff7fsVrMeshCorr = nextCorr
++							local base = saved.meshRelRot
++							mesh:K2_SetRelativeRotation( FRotator( base.Pitch, base.Yaw + nextCorr, base.Roll ), false, FHitResult(), true )
++						end
++					end
++				end
++			end )
++		end
++		-- [FF7FS local preservation] First-Person VR ONLY: when tilting head down more than 50 deg
++		-- (pitch < -50), apply 75% body transparency (opacity 0.25) via native DitherOpacityMask;
++		-- restore 100% opacity when looking back above -45 deg (5 deg hysteresis prevents flicker).
++		pcall( function()
++			local sa = player.SpringArm
++			if isValid( sa ) then
++				local camRot = sa:K2_GetComponentRotation()
++				if camRot ~= nil then
++					local pitch = ( ( camRot.Pitch + 180.0 ) % 360.0 ) - 180.0
++					if not self._ff7fsVrLookDownFaded and pitch < -50.0 then
++						self._ff7fsVrLookDownFaded = true
++						self:ff7fsSetVrLookDownTransparency( player, true )
++					elseif self._ff7fsVrLookDownFaded and pitch > -45.0 then
++						self._ff7fsVrLookDownFaded = false
++						self:ff7fsSetVrLookDownTransparency( player, false )
++					end
++				end
++			end
++		end )
++
++		-- One-shot post-apply verification log (~5 frames after entering 1P)
++		if self._ff7fsVrFpDiagFrames ~= nil and self._ff7fsVrFpDiagFrames > 0 then
++			self._ff7fsVrFpDiagFrames = self._ff7fsVrFpDiagFrames - 1
++			if self._ff7fsVrFpDiagFrames == 0 then
++				pcall( function()
++					local sa = player.SpringArm
++					local armLen = isValid( sa ) and sa.TargetArmLength or -1
++					local camLoc = isValid( player.Camera ) and player.Camera:K2_GetComponentLocation() or nil
++					local neckLoc = isValid( player.Mesh ) and player.Mesh:GetSocketLocation( "C_Neck_a" ) or nil
++					local dist = -1
++					if camLoc ~= nil and neckLoc ~= nil then
++						local dx, dy, dz = camLoc.X - neckLoc.X, camLoc.Y - neckLoc.Y, camLoc.Z - neckLoc.Z
++						dist = math.sqrt( dx * dx + dy * dy + dz * dz )
++					end
++					local mesh = player.Mesh
++					local animTickNow = isValid( mesh ) and tostring( mesh.VisibilityBasedAnimTickOption ) or "nil"
++					local animTickOrig = ( self._ff7fsVrFpSaved ~= nil ) and tostring( self._ff7fsVrFpSaved.animTickOpt ) or "nil"
++					local pauseAnims = isValid( mesh ) and tostring( mesh.bPauseAnims ) or "nil"
++					local noSkel = isValid( mesh ) and tostring( mesh.bNoSkeletonUpdate ) or "nil"
++					local rendered = isValid( mesh ) and mesh.WasRecentlyRendered and tostring( mesh:WasRecentlyRendered( 0.2 ) ) or "nil"
++					local attachParent = isValid( sa ) and sa.GetAttachParent and tostring( sa:GetAttachParent() ) or "nil"
++					local attachSock = isValid( sa ) and sa.GetAttachSocketName and tostring( sa:GetAttachSocketName() ) or "nil"
++					local camYaw = isValid( sa ) and sa:K2_GetComponentRotation().Yaw or -999
++					local bodyYaw = player:K2_GetActorRotation().Yaw or -999
++					local absRot = isValid( sa ) and tostring( sa.bAbsoluteRotation ) or "nil"
++					local meshCorr = self._ff7fsVrMeshCorr or 0.0
++					ff7fsLog( string.format( "[VR_FP] verify armLen=%.1f camToNeckDist=%.1f hideDist=%.1f animTick=%s->%s camYaw=%.1f bodyYaw=%.1f meshCorr=%.1f absRot=%s parent=%s sock=%s",
++						armLen, dist, player.CameraDistanceToHideMesh or -999,
++						animTickOrig, animTickNow, camYaw, bodyYaw, meshCorr, absRot, attachParent, attachSock ) )
++				end )
++			end
++		end
++	end
++
++	function MyClass:ff7fsApplyVrFirstPersonToChar( player, enable )
++		if not isValid( player ) then return end
++		local hiddenCount = self:ff7fsSetHeadOnlyHidden( player, enable )
++
++		if enable then
++			-- Save original 3rd-person SpringArm attachment & settings once per character
++			if self._ff7fsVrFpSavedChar ~= player then
++				self._ff7fsVrFpSavedChar = player
++				self._ff7fsVrFpSaved = {}
++				pcall( function()
++					local sa = player.SpringArm
++					if isValid( sa ) then
++						self._ff7fsVrFpSaved.doCollision = sa.bDoCollisionTest
++						self._ff7fsVrFpSaved.camLag = sa.bEnableCameraLag
++						self._ff7fsVrFpSaved.rotLag = sa.bEnableCameraRotationLag
++						if sa.GetAttachParent ~= nil then
++							self._ff7fsVrFpSaved.attachParent = sa:GetAttachParent()
++						end
++						if sa.GetAttachSocketName ~= nil then
++							self._ff7fsVrFpSaved.attachSocket = sa:GetAttachSocketName()
++						end
++						self._ff7fsVrFpSaved.absRot = sa.bAbsoluteRotation
++						local rl = sa.RelativeLocation
++						if rl ~= nil then
++							self._ff7fsVrFpSaved.relLoc = FVector( rl.X or 0, rl.Y or 0, rl.Z or 0 )
++						end
++					end
++				end )
++				pcall( function() self._ff7fsVrFpSaved.hideDist = player.CameraDistanceToHideMesh end )
++				pcall( function()
++					local rh = player.Camera_ToRootHeight
++					if rh ~= nil then
++						self._ff7fsVrFpSaved.rootHeight = FVector2D( rh.X or 0, rh.Y or 0 )
++					end
++				end )
++				pcall( function()
++					if isValid( player.Mesh ) then
++						self._ff7fsVrFpSaved.animTickOpt = player.Mesh.VisibilityBasedAnimTickOption
++						local mr = player.Mesh.RelativeRotation
++						if mr ~= nil then
++							self._ff7fsVrFpSaved.meshRelRot = FRotator( mr.Pitch or 0, mr.Yaw or -90, mr.Roll or 0 )
++						end
++					end
++				end )
++			end
++			self._ff7fsVrMeshCorr = 0.0
++			self._ff7fsVrLookDownFaded = false
++
++			-- Bolt SpringArm physically onto C_Neck_a socket so UE4 updates camera location in C++ right alongside
++			-- the animated neck bone (0 ms lag even at full Ninja sprint / jump / crouch / roll)!
++			pcall( function()
++				local sa = player.SpringArm
++				if isValid( sa ) and isValid( player.Mesh ) then
++					local snapRule = ( EAttachmentRule ~= nil and EAttachmentRule.SnapToTarget ) or 2
++					local keepWorldRule = ( EAttachmentRule ~= nil and EAttachmentRule.KeepWorld ) or 1
++					sa:K2_AttachToComponent( player.Mesh, "C_Neck_a", snapRule, keepWorldRule, keepWorldRule, false )
++					if sa.SetAbsolute ~= nil then
++						pcall( function() sa:SetAbsolute( false, true, false ) end )
++					end
++					if sa.K2_SetRelativeLocation ~= nil then
++						pcall( function() sa:K2_SetRelativeLocation( FVector( 0, 0, 0 ), false, FHitResult(), true ) end )
++					end
++				end
++			end )
++			pcall( function()
++				if isValid( player.Mesh ) then
++					local alwaysRefresh = ( EVisibilityBasedAnimTickOption ~= nil and EVisibilityBasedAnimTickOption.AlwaysTickPoseAndRefreshBones ) or 0
++					player.Mesh.VisibilityBasedAnimTickOption = alwaysRefresh
++				end
++			end )
++			pcall( function() player.Camera_ToRootHeight = FVector2D( 0, 0 ) end )
++			pcall( function() player.CameraDistanceToHideMesh = 0 / 0 end )
++			pcall( function()
++				if player.SetCharacterMeshHidden ~= nil then
++					player:SetCharacterMeshHidden( "CharacterNearCamera", false, true )
++				end
++			end )
++			pcall( function() CommonUtility.executeConsoleCommand( "r.SetNearClipPlane 5" ) end )
++
++			-- Align initial SpringArm world yaw to character facing once on entering 1P so view starts looking straight forward
++			self._ff7fsVrPrevCtrlYaw = nil
++			self._ff7fsVrPrevBodyYaw = nil
++			pcall( function()
++				local sa = player.SpringArm
++				if isValid( sa ) then
++					local camRot = sa:K2_GetComponentRotation()
++					local actRot = player:K2_GetActorRotation()
++					if camRot ~= nil and actRot ~= nil then
++						sa:K2_SetWorldRotation( FRotator( camRot.Pitch, actRot.Yaw, camRot.Roll ), false, FHitResult(), true )
++						self._ff7fsVrPrevCtrlYaw = actRot.Yaw
++						self._ff7fsVrPrevBodyYaw = actRot.Yaw
++					end
++				end
++			end )
++
++			self._ff7fsVrFpDiagFrames = 6
++			self:ff7fsEnforceVrFirstPersonFrame()
++			ff7fsLog( "[VR_FP] ON hiddenHeadComps=" .. tostring( hiddenCount ) )
++		else
++			self._ff7fsVrPrevCtrlYaw = nil
++			self._ff7fsVrPrevBodyYaw = nil
++			self._ff7fsVrMeshCorr = 0.0
++			if self._ff7fsVrLookDownFaded then
++				self._ff7fsVrLookDownFaded = false
++				self:ff7fsSetVrLookDownTransparency( player, false )
++			end
++			local saved = ( self._ff7fsVrFpSavedChar == player ) and self._ff7fsVrFpSaved or nil
++			pcall( function()
++				if isValid( player.Mesh ) then
++					player.Mesh:SetOwnerNoSee( false )
++					if saved ~= nil and saved.meshRelRot ~= nil then
++						player.Mesh:K2_SetRelativeRotation( saved.meshRelRot, false, FHitResult(), true )
++					end
++				end
++			end )
++			pcall( function()
++				local sa = player.SpringArm
++				if isValid( sa ) then
++					if saved ~= nil and isValid( saved.attachParent ) then
++						local keepRelRule = ( EAttachmentRule ~= nil and EAttachmentRule.KeepRelative ) or 0
++						sa:K2_AttachToComponent( saved.attachParent, saved.attachSocket or "", keepRelRule, keepRelRule, keepRelRule, false )
++						if sa.SetAbsolute ~= nil and saved.absRot ~= nil then
++							pcall( function() sa:SetAbsolute( false, saved.absRot, false ) end )
++						end
++						if saved.relLoc ~= nil and sa.K2_SetRelativeLocation ~= nil then
++							pcall( function() sa:K2_SetRelativeLocation( saved.relLoc, false, FHitResult(), true ) end )
++						end
++					end
++					sa.bDoCollisionTest = ( saved ~= nil and saved.doCollision ~= nil ) and saved.doCollision or true
++					if saved ~= nil and saved.camLag ~= nil then sa.bEnableCameraLag = saved.camLag end
++					if saved ~= nil and saved.rotLag ~= nil then sa.bEnableCameraRotationLag = saved.rotLag end
++				end
++			end )
++			if saved ~= nil then
++				if saved.rootHeight ~= nil then
++					pcall( function() player.Camera_ToRootHeight = saved.rootHeight end )
++				end
++				if saved.hideDist ~= nil then
++					pcall( function() player.CameraDistanceToHideMesh = saved.hideDist end )
++				end
++				if saved.animTickOpt ~= nil then
++					pcall( function()
++						if isValid( player.Mesh ) then
++							player.Mesh.VisibilityBasedAnimTickOption = saved.animTickOpt
++						end
++					end )
++				end
++			end
++			-- Ask StPlayerCharacter_BP to recalculate exact 3rd-person camera arm length & offsets immediately
++			pcall( function()
++				if player.ChangeCamera ~= nil then
++					player:ChangeCamera( 0.1 )
++				end
++			end )
++			pcall( function() CommonUtility.executeConsoleCommand( "r.SetNearClipPlane 10" ) end )
++			ff7fsLog( "[VR_FP] OFF restoredHeadComps=" .. tostring( hiddenCount ) )
++		end
++	end
++
++	function MyClass:ff7fsUpdateVrFirstPerson()
++		if not ff7fsReadVrFirstPerson then return end
++		local wantFp = ff7fsReadVrFirstPerson()
++		local playerState = UEDataStore.getPlayerState()
++		local player = ( playerState ~= nil ) and playerState:GetCurrentCharacter() or nil
++		if not isValid( player ) then return end
++
++		if wantFp ~= ( self._ff7fsVrFpActive == true ) or ( wantFp and self._ff7fsVrFpChar ~= player ) then
++			if self._ff7fsVrFpActive and isValid( self._ff7fsVrFpChar ) and self._ff7fsVrFpChar ~= player then
++				pcall( self.ff7fsApplyVrFirstPersonToChar, self, self._ff7fsVrFpChar, false )
++			end
++			self._ff7fsVrFpActive = wantFp
++			self._ff7fsVrFpChar = player
++			self:ff7fsApplyVrFirstPersonToChar( player, wantFp )
++		end
++	end
++
++	function MyClass:ff7fsCleanupVrFirstPerson()
++		if self._ff7fsVrFpActive then
++			self._ff7fsVrFpActive = false
++			if isValid( self._ff7fsVrFpChar ) then
++				pcall( self.ff7fsApplyVrFirstPersonToChar, self, self._ff7fsVrFpChar, false )
++			end
++			self._ff7fsVrFpChar = nil
++		end
++		if ff7fsResetVrFirstPerson then ff7fsResetVrFirstPerson() end
++		if ff7fsSetVrAdsActive then ff7fsSetVrAdsActive( false ) end
++	end
++
++	-- [FF7FS local preservation] VR Comfort Spectator 3P Camera (Double-Click R3):
++	-- Pulled-back (~7.8m), elevated (-18 deg), world-locked rotation (ZERO auto-rotation when Laya aims/spins!),
++	-- smooth position lag so the user can comfortably watch the bot battle in VR with zero motion sickness.
++	-- Right Thumbstick gently orbits yaw/pitch whenever desired; releasing locks the world angle rock-steady!
++	function MyClass:ff7fsEnforceVrSpecCamFrame( dt )
++		local player = self._ff7fsVrSpecChar
++		if not isValid( player ) or not isValid( player.SpringArm ) then return end
++		local sa = player.SpringArm
++
++		-- Optional gentle manual orbit via Right Thumbstick (never disturbs Laya's aiming!)
++		if ff7fsReadVrSpecOrbit then
++			local ox, oy = ff7fsReadVrSpecOrbit()
++			if ox ~= 0.0 or oy ~= 0.0 then
++				local stepDt = math.min( 0.05, dt or 0.014 )
++				self._ff7fsVrSpecYaw = ( ( ( self._ff7fsVrSpecYaw or 0.0 ) + ox * 75.0 * stepDt + 180.0 ) % 360.0 ) - 180.0
++				self._ff7fsVrSpecPitch = math.max( -55.0, math.min( -4.0, ( self._ff7fsVrSpecPitch or -18.0 ) + oy * 45.0 * stepDt ) )
++			end
++		end
++
++		pcall( function()
++			sa.TargetArmLength = self._ff7fsVrSpecArmLen or 780.0
++			sa.SocketOffset = FVector( 0.0, 0.0, 125.0 )
++			sa.TargetOffset = FVector( 0.0, 0.0, 75.0 )
++			sa.bDoCollisionTest = false
++			sa.bEnableCameraLag = true
++			sa.CameraLagSpeed = 5.5
++			sa.CameraLagMaxDistance = 280.0
++			sa.bEnableCameraRotationLag = false
++			sa.bUsePawnControlRotation = false
++			sa.bInheritPitch = false
++			sa.bInheritYaw = false
++			sa.bInheritRoll = false
++			if sa.SetAbsolute ~= nil then
++				pcall( function() sa:SetAbsolute( false, true, false ) end )
++			end
++			sa:K2_SetRelativeRotation(
++				FRotator( self._ff7fsVrSpecPitch or -18.0, self._ff7fsVrSpecYaw or 0.0, 0.0 ),
++				false, FHitResult(), true )
++			player.CameraDistanceToHideMesh = 0 / 0
++		end )
++	end
++
++	function MyClass:ff7fsApplyVrSpecCamToChar( player, enable )
++		if not isValid( player ) then return end
++		local sa = player.SpringArm
++		if enable then
++			-- Save original 3P SpringArm settings once per character
++			if self._ff7fsVrSpecSavedChar ~= player then
++				self._ff7fsVrSpecSavedChar = player
++				self._ff7fsVrSpecSaved = {}
++				pcall( function()
++					if isValid( sa ) then
++						self._ff7fsVrSpecSaved.armLen = sa.TargetArmLength
++						self._ff7fsVrSpecSaved.doCollision = sa.bDoCollisionTest
++						self._ff7fsVrSpecSaved.camLag = sa.bEnableCameraLag
++						self._ff7fsVrSpecSaved.camLagSpeed = sa.CameraLagSpeed
++						self._ff7fsVrSpecSaved.camLagMaxDist = sa.CameraLagMaxDistance
++						self._ff7fsVrSpecSaved.rotLag = sa.bEnableCameraRotationLag
++						self._ff7fsVrSpecSaved.usePawnRot = sa.bUsePawnControlRotation
++						self._ff7fsVrSpecSaved.inhPitch = sa.bInheritPitch
++						self._ff7fsVrSpecSaved.inhYaw = sa.bInheritYaw
++						self._ff7fsVrSpecSaved.inhRoll = sa.bInheritRoll
++						self._ff7fsVrSpecSaved.absRot = sa.bAbsoluteRotation
++						if sa.SocketOffset ~= nil then
++							self._ff7fsVrSpecSaved.socketOff = FVector( sa.SocketOffset.X or 0, sa.SocketOffset.Y or 0, sa.SocketOffset.Z or 0 )
++						end
++						if sa.TargetOffset ~= nil then
++							self._ff7fsVrSpecSaved.targetOff = FVector( sa.TargetOffset.X or 0, sa.TargetOffset.Y or 0, sa.TargetOffset.Z or 0 )
++						end
++					end
++					self._ff7fsVrSpecSaved.hideDist = player.CameraDistanceToHideMesh
++				end )
++			end
++			-- Lock initial world yaw to current camera facing so there is ZERO sudden jump on activation!
++			local initYaw = 0.0
++			pcall( function()
++				if isValid( sa ) then
++					local cr = sa:K2_GetComponentRotation()
++					if cr ~= nil and cr.Yaw ~= nil then initYaw = cr.Yaw end
++				else
++					local ar = player:K2_GetActorRotation()
++					if ar ~= nil and ar.Yaw ~= nil then initYaw = ar.Yaw end
++				end
++			end )
++			self._ff7fsVrSpecYaw = initYaw
++			self._ff7fsVrSpecPitch = -18.0
++			self._ff7fsVrSpecArmLen = 780.0
++			self:ff7fsEnforceVrSpecCamFrame( 0.0 )
++			ff7fsLog( string.format( "[VR_SPEC] ON armLen=%.0f yaw=%.1f pitch=%.1f (world-locked, free orbit)",
++				self._ff7fsVrSpecArmLen, self._ff7fsVrSpecYaw, self._ff7fsVrSpecPitch ) )
++		else
++			local saved = ( self._ff7fsVrSpecSavedChar == player ) and self._ff7fsVrSpecSaved or nil
++			pcall( function()
++				if isValid( sa ) and saved ~= nil then
++					if saved.absRot ~= nil and sa.SetAbsolute ~= nil then
++						pcall( function() sa:SetAbsolute( false, saved.absRot, false ) end )
++					end
++					if saved.armLen ~= nil then sa.TargetArmLength = saved.armLen end
++					if saved.socketOff ~= nil then sa.SocketOffset = saved.socketOff end
++					if saved.targetOff ~= nil then sa.TargetOffset = saved.targetOff end
++					if saved.doCollision ~= nil then sa.bDoCollisionTest = saved.doCollision end
++					if saved.camLag ~= nil then sa.bEnableCameraLag = saved.camLag end
++					if saved.camLagSpeed ~= nil then sa.CameraLagSpeed = saved.camLagSpeed end
++					if saved.camLagMaxDist ~= nil then sa.CameraLagMaxDistance = saved.camLagMaxDist end
++					if saved.rotLag ~= nil then sa.bEnableCameraRotationLag = saved.rotLag end
++					if saved.usePawnRot ~= nil then sa.bUsePawnControlRotation = saved.usePawnRot end
++					if saved.inhPitch ~= nil then sa.bInheritPitch = saved.inhPitch end
++					if saved.inhYaw ~= nil then sa.bInheritYaw = saved.inhYaw end
++					if saved.inhRoll ~= nil then sa.bInheritRoll = saved.inhRoll end
++				end
++				if saved ~= nil and saved.hideDist ~= nil then
++					player.CameraDistanceToHideMesh = saved.hideDist
++				end
++				if player.ChangeCamera ~= nil then
++					player:ChangeCamera( 0.1 )
++				end
++			end )
++			ff7fsLog( "[VR_SPEC] OFF restored normal 3P camera" )
++		end
++	end
++
++	function MyClass:ff7fsUpdateVrSpecCam()
++		if not ff7fsReadVrSpecCam then return end
++		local wantSpec = ff7fsReadVrSpecCam()
++		local playerState = UEDataStore.getPlayerState()
++		local player = ( playerState ~= nil ) and playerState:GetCurrentCharacter() or nil
++		if not isValid( player ) then return end
++
++		if wantSpec ~= ( self._ff7fsVrSpecActive == true ) or ( wantSpec and self._ff7fsVrSpecChar ~= player ) then
++			if self._ff7fsVrSpecActive and isValid( self._ff7fsVrSpecChar ) and self._ff7fsVrSpecChar ~= player then
++				pcall( self.ff7fsApplyVrSpecCamToChar, self, self._ff7fsVrSpecChar, false )
++			end
++			self._ff7fsVrSpecActive = wantSpec
++			self._ff7fsVrSpecChar = player
++			self:ff7fsApplyVrSpecCamToChar( player, wantSpec )
++		end
++	end
++
++	function MyClass:ff7fsCleanupVrSpecCam()
++		if self._ff7fsVrSpecActive then
++			self._ff7fsVrSpecActive = false
++			if isValid( self._ff7fsVrSpecChar ) then
++				pcall( self.ff7fsApplyVrSpecCamToChar, self, self._ff7fsVrSpecChar, false )
++			end
++			self._ff7fsVrSpecChar = nil
++		end
++		if ff7fsResetVrSpecCam then ff7fsResetVrSpecCam() end
++	end
++
++	-- [FF7FS local preservation] Use the existing controllers, inventories and AI.
++	-- Shipping DebugBotSpawn is disabled by GameMode; calling it cannot create bots.
++	function MyClass:ff7fsUpdateNativeBots()
++		local gameState = UEDataStore.getGameState()
++		if gameState == nil then return end
++		local mode = gameState:GetBattleMode()
++		if mode ~= EStBattleMode.RankMatch and mode ~= EStBattleMode.FreeMatch
++		and mode ~= EStBattleMode.PrivateMatch and mode ~= EStBattleMode.TutorialMatch then return end
++
++		local manager = StBattleLibrary.GetBotManager( UEDataStore.getWorldContext() )
++		if manager == nil or manager.BotBalancer == nil then
++			if self._ff7fsBotClock >= ( self._ff7fsBotNextReport or 0 ) then
++				self._ff7fsBotNextReport = self._ff7fsBotClock + 10
++				ff7fsLog( "[NativeBots] waiting for native manager/balancer mode=" .. tostring( mode ) )
++			end
++			return
++		end
++		local balancer = manager.BotBalancer
++		if not self._ff7fsBotConfigured then
++			ff7fsLog( "[NativeBots] original warpOutRate=" .. tostring( balancer.WarpOutRateInWaitingBattle ) )
++			self._ff7fsBotConfigured = true
++		end
++		-- [FF7FS local preservation] Native settings are read-only in slua.
++		-- DiveRate is configured in the cooked table before manager initialization;
++		-- do not assign native properties here. Keep the original encounter range.
++		local bots = balancer.BotControllerList
++		local count, physical, hidden, brains = bots:Num(), 0, 0, 0
++		local playerState = UEDataStore.getPlayerState()
++		local player = playerState ~= nil and playerState:GetCurrentCharacter() or nil
++		local landed = player ~= nil and playerState ~= nil
++			and playerState:GetPlayerBattleState() == EStPlayerBattleState.Battle
++			and player.CharacterMovement ~= nil and player.CharacterMovement:IsMovingOnGround()
++		local origin = player ~= nil and player:K2_GetActorLocation() or nil
++		local nearest, combatReported = nil, 0
++		local inspectCombat = self._ff7fsBotClock >= ( self._ff7fsBotNextReport or 0 )
++		-- [FF7FS local preservation] The S4 bot navmesh lived on the dedicated server. The engine
++		-- generates it around navigation invokers (Engine.ini + pakchunk9979_navbounds), so
++		-- register the player and the grounded AI pawns; the engine drops destroyed actors.
++		local navSys, invokers = nil, 0
++		if self._ff7fsBotClock >= ( self._ff7fsBotNextInvokers or 0 ) then
++			self._ff7fsBotNextInvokers = self._ff7fsBotClock + 5
++			navSys = import( "NavigationSystemV1" ).GetNavigationSystem( UEDataStore.getWorldContext() )
++			if navSys ~= nil and landed then
++				navSys:RegisterNavigationInvoker( player, self.FF7FS_NAV_INVOKER_RADIUS, self.FF7FS_NAV_INVOKER_REMOVAL )
++				invokers = invokers + 1
++			end
++		end
++		for index = 0, count - 1 do
++			local controller = bots:Get( index )
++			local botState = controller ~= nil and controller.PlayerState or nil
++			local pawn = botState ~= nil and botState:GetCurrentCharacter() or nil
++			if controller ~= nil and controller.BrainComponent ~= nil then brains = brains + 1 end
++			if pawn ~= nil then
++				if inspectCombat and ( not pawn.bHidden or index == 0 ) and combatReported < 4 then
++					self:ff7fsAuditCombat( index, controller, pawn )
++					combatReported = combatReported + 1
++				end
++				physical = physical + 1
++				if pawn.bHidden then hidden = hidden + 1 end
++				if navSys ~= nil and not pawn.bHidden and botState ~= nil
++				and botState:GetPlayerBattleState() == EStPlayerBattleState.Battle
++				and pawn.CharacterMovement ~= nil and pawn.CharacterMovement:IsMovingOnGround() then
++					navSys:RegisterNavigationInvoker( pawn, self.FF7FS_NAV_INVOKER_RADIUS, self.FF7FS_NAV_INVOKER_REMOVAL )
++					invokers = invokers + 1
++				end
++				-- [FF7FS local preservation] Let the native bot balancer choose positions.
++				-- Never teleport opponents or replace the original combat decisions.
++				if origin ~= nil then
++					local location = pawn:K2_GetActorLocation()
++					local dx, dy, dz = location.X - origin.X, location.Y - origin.Y, location.Z - origin.Z
++					local meters = math.sqrt( dx * dx + dy * dy + dz * dz ) / 100
++					if nearest == nil or meters < nearest then nearest = meters end
++				end
++			end
++		end
++		if navSys ~= nil then self._ff7fsBotInvokers = invokers end
++		if self._ff7fsBotClock >= ( self._ff7fsBotNextReport or 0 ) then
++			self._ff7fsBotNextReport = self._ff7fsBotClock + 10
++			-- Whether the generated Bot navmesh already covers the player's position.
++			local onNav = "n/a"
++			-- [FF7FS local preservation] The balancer cache can be empty while the actor exists.
++			local navData = balancer.RecastNavMeshBot
++			if navData == nil then
++				local ok, actor = pcall( function()
++					return import( "GameplayStatics" ).GetActorOfClass( UEDataStore.getWorldContext(), import( "StRecastNavMeshBot" ) )
++				end )
++				if ok then navData = actor end
++			end
++			if landed and navData ~= nil then
++				local ok, hit = pcall( import( "NavigationSystemV1" ).K2_ProjectPointToNavigation,
++					UEDataStore.getWorldContext(), origin, FVector(), navData, nil, FVector( 100, 100, 300 ) )
++				onNav = ok and tostring( hit ) or ( "error " .. tostring( hit ) )
++			end
++			ff7fsLog( string.format( "[NativeBots] controllers=%d pawns=%d hidden=%d brains=%d nearest_m=%s navmesh=%s invokers=%s player_on_nav=%s",
++				count, physical, hidden, brains, nearest ~= nil and string.format( "%.1f", nearest ) or "none",
++				tostring( navData ~= nil ), tostring( self._ff7fsBotInvokers ), onNav ) )
++		end
++	end
++
++	-- [FF7FS local preservation] Observe the original combat gates, never force targets/actions.
++	function MyClass:ff7fsAuditCombat( index, controller, pawn )
++		local function inspect( callback )
++			local ok, value = pcall( callback )
++			return ok and tostring( value ) or "unavailable"
++		end
++		local target = inspect( function() return controller:GetAttackTargetCharacter() ~= nil end )
++		local canFire = inspect( function() return controller:CanGunAttack() end )
++		local ammo = inspect( function() return pawn:GetActiveGunAmmoCountInGun() end )
++		local equipment = inspect( function() return pawn:GetEquipmentType() end )
++		local job = inspect( function() return pawn:GetJobType() end )
++		local bbTarget = inspect( function()
++			return controller.Blackboard ~= nil and controller.Blackboard:GetValueAsObject( "AttackTargetCharacter" ) ~= nil
++		end )
++		ff7fsLog( string.format( "[BotAI] bot=%d hidden=%s job=%s equipment=%s ammo=%s can_fire=%s target=%s bb_target=%s",
++			index, tostring( pawn.bHidden ), job, equipment, ammo, canFire, target, bbTarget ) )
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -197,6 +1640,108 @@
+ 		end
+ 
+ 		self._scene._battlePlayerDataStore:setTeamRank( event.Value )
++
++		-- [FF7FS local preservation] Capture official personal score & fallback stats as soon as team rank is fixed (victory or defeat)
++		self._ff7fsFixedRank = math.floor( tonumber( event.Value ) or 0 )
++		pcall( self.ff7fsSaveBattleResultSnapshot, self, "fixed_rank", self._ff7fsFixedRank )
++	end
++
++	-- [FF7FS local preservation] Save post-battle match stats to persistent file so LobbyPage submits PK_LOBBY_RESULT_CREATE
++	function MyClass:ff7fsSaveBattleResultSnapshot( reason, overrideRank )
++		if self._battleDataStore == nil or self._battlePlayerDataStore == nil then
++			return
++		end
++		local mode = tonumber( self._battleDataStore._battleMode ) or 0
++		-- Skip Training (3), TutorialBasic (5), Sightseeing (10, 11), and uninitialized (0).
++		-- TutorialMatch (4, MidgarSlum_Tutorial) awards post-battle result & marks tutorial_match_completed.
++		if mode == 0 or mode == 3 or mode == 5 or mode == 10 or mode == 11 then
++			return
++		end
++		local aliveSec = math.max( 0, math.floor( os.clock() - ( self._ff7fsMatchStartTime or os.clock() ) ) )
++		-- If disposed very early without a fixed rank (e.g. cancelled before battle started), skip
++		local rank = tonumber( overrideRank ) or tonumber( self._ff7fsFixedRank ) or tonumber( self._battlePlayerDataStore._teamRank ) or 0
++		if reason == "dispose" and rank <= 0 and aliveSec < 10 then
++			return
++		end
++
++		local rawScore = ""
++		pcall( function()
++			local s = CommonUtility.tutorialResultData()
++			if type( s ) == "string" then
++				rawScore = s
++			end
++		end )
++
++		local kills = tonumber( self._battlePlayerDataStore._killCount ) or 0
++		local assists = tonumber( self._battlePlayerDataStore._assistCount ) or 0
++		local playerCount = tonumber( self._battleDataStore._playerCount ) or 0
++		local maxPlayerCount = tonumber( self._battleDataStore._maxPlayerCount ) or 0
++		local bangleId = 0
++		pcall( function()
++			if self._scene ~= nil and self._scene._battleBriefingDataStore ~= nil then
++				bangleId = tonumber( self._scene._battleBriefingDataStore._playerLastBangle ) or 0
++			end
++			if bangleId == 0 and self._battleDataStore.getMemberBangleTypeByMemberIndex ~= nil then
++				bangleId = tonumber( self._battleDataStore:getMemberBangleTypeByMemberIndex( 0 ) ) or 0
++			end
++		end )
++
++		local function jsonEscape( str )
++			str = tostring( str or "" )
++			str = string.gsub( str, "\\", "\\\\" )
++			str = string.gsub( str, "\"", "\\\"" )
++			str = string.gsub( str, "\r", "\\r" )
++			str = string.gsub( str, "\n", "\\n" )
++			str = string.gsub( str, "\t", "\\t" )
++			return str
++		end
++
++		local matchEvent = tostring( self._ff7fsActiveMatchEvent or "normal" )
++		local payload = string.format(
++			"{\"reason\":\"%s\",\"battle_mode_id\":%d,\"rank\":%d,\"kills\":%d,\"assists\":%d,\"bangle_id\":%d,\"alive_sec\":%d,\"player_count\":%d,\"max_player_count\":%d,\"match_event\":\"%s\",\"raw_score_str\":\"%s\"}",
++			jsonEscape( reason ),
++			math.floor( mode ),
++			math.floor( rank ),
++			math.floor( kills ),
++			math.floor( assists ),
++			math.floor( bangleId ),
++			math.floor( aliveSec ),
++			math.floor( playerCount ),
++			math.floor( maxPlayerCount ),
++			jsonEscape( matchEvent ),
++			jsonEscape( rawScore )
++		)
++
++		local path = "/data/user/0/com.square_enix.android_googleplay.ff7fsww/files/ff7fs_pending_result.json"
++		local f = io.open( path, "w" )
++		if f then
++			f:write( payload )
++			f:close()
++			self._ff7fsResultSaved = true
++			if ff7fsLog then
++				ff7fsLog( string.format( "[BattleResult] saved snapshot reason=%s mode=%d rank=%d kills=%d assists=%d bangle=%d alive=%ds rawLen=%d",
++					tostring( reason ), math.floor( mode ), math.floor( rank ), math.floor( kills ), math.floor( assists ), math.floor( bangleId ), math.floor( aliveSec ), #rawScore ) )
++			end
++			pcall( function()
++				if ConnectionManager and ConnectionManager.getInstance and ConnectionManager.getInstance().sendTelemetry then
++					ConnectionManager.getInstance():sendTelemetry( {
++						kind = "event",
++						event = "MATCH_END",
++						match_id = tostring( math.floor( self._ff7fsMatchStartTime or 0 ) ),
++						t = math.floor( ( self._ff7fsBotClock or aliveSec ) * 10.0 + 0.5 ) / 10.0,
++						rank = math.floor( rank ),
++						kills = math.floor( kills ),
++						assists = math.floor( assists ),
++						alive_sec = math.floor( aliveSec ),
++						player_count = math.floor( playerCount ),
++						win = ( math.floor( rank ) == 1 ),
++						reason = tostring( reason ),
++						detail = string.format( "RANK=#%d kills=%d assists=%d alive=%ds reason=%s",
++							math.floor( rank ), math.floor( kills ), math.floor( assists ), math.floor( aliveSec ), tostring( reason ) ),
++					} )
++				end
++			end )
++		end
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -760,6 +2305,289 @@
+ 	end
+ 
+ 	-----------------------------------------------------
++	-- ff7fsDevForceExtraMission
++	-- [FF7FS local preservation] DEVELOPMENT ONLY exception: settings.ini [Gameplay] force_event starts one
++	-- official Extra Mission (Blanket Order) through the game's own debug UFUNCTION
++	-- AStBattleRule::DebugForceStartExtraMission( int32 MissionId, float DelaySec ). Nothing is spawned or
++	-- published here: boss, field, map zone and announces all come from the native ExtraMission system.
++	--   force_event_timing = official : at the round and delay range of its 1.0.28 BattleExtraMissionLotMaster row
++	--   force_event_timing = landing  : test shortcut, DelaySec 0 once the local player has landed and round >= 1
++	-- force_event = off (default) = the game decides.
++	-----------------------------------------------------
++	MyClass.FF7FS_DEV_FORCE_EXTRA_MISSION = {
++		guard_scorpion	= { missionId = 1, round = 2, minDelay = 20.0, maxDelay = 40.0 },	-- lot row 1
++		cloud_shadow	= { missionId = 2, round = 1, minDelay = 60.0, maxDelay = 120.0 },	-- lot row 3
++		retro_25th		= { missionId = 3, round = 1, minDelay = 60.0, maxDelay = 120.0 },	-- lot row 12
++		mwam			= { missionId = 4, round = 1, minDelay = 60.0, maxDelay = 120.0 },	-- lot row 15
++	}
++
++	local function ff7fsDevSetting( key, default )
++		local okUs, userSettings = pcall( require, "System/UserSettings" )
++		if not okUs or type( userSettings ) ~= "table" or userSettings.get == nil then return default end
++		local value = string.lower( tostring( userSettings.get( "gameplay", key, default ) or default ) )
++		return ( value:gsub( "^%s+", "" ):gsub( "%s+$", "" ) )
++	end
++
++	function MyClass:ff7fsDevForceConfig()
++		if self._ff7fsDevForceCfg == nil then
++			local key = ff7fsDevSetting( "force_event", "off" )
++			local spec = self.FF7FS_DEV_FORCE_EXTRA_MISSION[ key ]
++			if spec == nil and key ~= "" and key ~= "off" then
++				ff7fsLog( "[DevForceEvent] unknown gameplay.force_event=" .. key .. " (ignored)" )
++			end
++			self._ff7fsDevForceCfg = { key = key, spec = spec, timing = ff7fsDevSetting( "force_event_timing", "official" ) }
++		end
++		return self._ff7fsDevForceCfg
++	end
++
++	function MyClass:ff7fsDevForceStart( cfg, delay, reason )
++		self._ff7fsDevForceDone = true
++		local world = UEDataStore.getWorldContext()
++		local gameMode = ( GameplayStatics ~= nil and GameplayStatics.GetGameMode ~= nil ) and GameplayStatics.GetGameMode( world ) or nil
++		local rule = ( isValid( gameMode ) and gameMode.GetBattleRule ~= nil ) and gameMode:GetBattleRule() or nil
++		if not isValid( rule ) or rule.DebugForceStartExtraMission == nil then
++			ff7fsLog( "[DevForceEvent] " .. cfg.key .. ": BattleRule not available on this client (not the match host)" )
++			return
++		end
++		local ok, err = pcall( function() rule:DebugForceStartExtraMission( cfg.spec.missionId, delay ) end )
++		ff7fsLog( string.format( "[DevForceEvent] %s -> DebugForceStartExtraMission(%d, %.1f) %s ok=%s err=%s",
++			cfg.key, cfg.spec.missionId, delay, reason, tostring( ok ), tostring( err ) ) )
++	end
++
++	-- official timing: called from the original onAnnounceRoundStart handler
++	function MyClass:ff7fsDevForceExtraMission( round )
++		if self._ff7fsDevForceDone then return end
++		local cfg = self:ff7fsDevForceConfig()
++		if cfg.spec == nil or cfg.timing == "landing" or round ~= cfg.spec.round then return end
++		local delay = cfg.spec.minDelay + math.random() * ( cfg.spec.maxDelay - cfg.spec.minDelay )
++		self:ff7fsDevForceStart( cfg, delay, "at round " .. tostring( round ) )
++	end
++
++	-- landing timing (test shortcut): polled from tick until the local player touches the ground once
++	function MyClass:ff7fsDevForceOnLanding()
++		if self._ff7fsDevForceDone then return end
++		local cfg = self:ff7fsDevForceConfig()
++		if cfg.spec == nil or cfg.timing ~= "landing" then return end
++		local playerState = UEDataStore.getPlayerState()
++		if playerState == nil or playerState:GetPlayerBattleState() ~= EStPlayerBattleState.Battle then return end
++		local pawn = playerState:GetCurrentCharacter()
++		local move = isValid( pawn ) and pawn.CharacterMovement or nil
++		if not isValid( move ) or move.IsMovingOnGround == nil then return end
++		if not move:IsMovingOnGround() then
++			self._ff7fsDevSawAirborne = true
++		elseif self._ff7fsDevSawAirborne then
++			-- The native ExtraMission only starts from round 1 (official lots use rounds 1-3); at landing the
++			-- match can still be in round 0, so wait for round >= 1 and then start with DelaySec 0.
++			local gameState = UEDataStore.getGameState()
++			local okR, round = pcall( function() return gameState:GetBattleRound() end )
++			round = ( okR and tonumber( round ) ) or 0
++			if not self._ff7fsDevLandedLogged then
++				self._ff7fsDevLandedLogged = true
++				ff7fsLog( "[DevForceEvent] landed at round " .. tostring( round ) .. ( round >= 1 and "" or ", waiting for round 1" ) )
++			end
++			if round >= 1 then
++				self:ff7fsDevForceStart( cfg, 0.0, "after landing at round " .. tostring( round ) )
++			end
++		end
++	end
++
++	-----------------------------------------------------
++	-- ff7fsUpdateBusterSwordOrnaments
++	-- [FF7FS local preservation] Buster Sword "Mimic" ornaments (settings.ini [Gameplay] buster_sword).
++	-- No 1.0.28 client asset, DataTable or ini registers the official StBusterSwordOrnamentManager_BP /
++	-- StCloudBusterSwordOrnamentManager_BP, so no usable sword ever spawns; the original activation came from
++	-- outside the client data (inference, see CHANGELOG 2026-12-04). On the match host this runs each official
++	-- manager once, with the values of its own CDO (AreaSplitNum 1 = one area, SpawnCountByArea 5, GenuinCountMax 1):
++	--   manager:GetTargetPointClass() -> OrnamentManager:SelectRandomTargets( points, 5, true )
++	--   -> OrnamentManager:SpawnOrnament( 23001 / 23002, point transform, point, false )
++	--   -> manager:ReceiveSpawnedOrnaments( swords ) (official BP: 1 genuine, the others SetDummy decoys)
++	-- Official deny (DT_OrnamentSpawnDenyGroupMaster 1_22_0 / 2_22_0): no Imitation in Sightseeing / RankMatch.
++	-- buster_sword = off (the code default) leaves the original flow untouched.
++	-----------------------------------------------------
++	MyClass.FF7FS_BUSTER_SWORDS = {
++		zack  = { masterId = 23001, manager = "/Game/Ornament/BusterSword/StBusterSwordOrnamentManager_BP.StBusterSwordOrnamentManager_BP" },
++		cloud = { masterId = 23002, manager = "/Game/Ornament/BusterSword/StCloudBusterSwordOrnamentManager_BP.StCloudBusterSwordOrnamentManager_BP" },
++	}
++	-- StBusterSwordOrnamentManager_BP CDO: AreaSplitNum 1.0 x SpawnCountByArea 5 (the Cloud manager inherits it)
++	MyClass.FF7FS_BUSTER_SWORD_SPAWN_COUNT = 5
++
++	function MyClass:ff7fsUpdateBusterSwordOrnaments()
++		if self._ff7fsBusterSwordDone then
++			self:ff7fsLogBusterSwordGuide()
++			return
++		end
++		local setting = ff7fsDevSetting( "buster_sword", "off" )
++		if setting == "off" or setting == "" then
++			self._ff7fsBusterSwordDone = true
++			return
++		end
++		local world = UEDataStore.getWorldContext()
++		local gameMode = GameplayStatics.GetGameMode( world )
++		if not isValid( gameMode ) then
++			self._ff7fsBusterSwordDone = true -- not the match host: the host's swords replicate here
++			return
++		end
++		local clock = self._ff7fsBotClock or 0.0
++		self._ff7fsBusterSwordGiveUpAt = self._ff7fsBusterSwordGiveUpAt or ( clock + 120.0 )
++		local rule = gameMode.GetBattleRule ~= nil and gameMode:GetBattleRule() or nil
++		local ornamentManager = isValid( rule ) and rule:GetOrnamentManager() or nil
++		local ready = false
++		if isValid( ornamentManager ) then
++			-- wait until this match's official ornaments exist (treasure boxes), like a sub-manager of the match
++			local boxes = ornamentManager:GetOrnamentsByType( EStOrnamentType.TreasureBox )
++			ready = boxes ~= nil and boxes:Num() > 0
++		end
++		if not ready then
++			if clock >= self._ff7fsBusterSwordGiveUpAt then
++				self._ff7fsBusterSwordDone = true
++				ff7fsLog( "[BusterSword] ornament manager not ready after 120 s (skipped)" )
++			end
++			return
++		end
++		self._ff7fsBusterSwordDone = true
++
++		local battleMode = UEDataStore.getGameState():GetBattleMode()
++		if battleMode == EStBattleMode.RankMatch or battleMode == EStBattleMode.Sightseeing then
++			ff7fsLog( "[BusterSword] official OrnamentSpawnDeny: no Imitation in battle mode " .. tostring( battleMode ) )
++			return
++		end
++		local kinds = ( setting == "on" ) and { "zack", "cloud" } or { setting }
++		for _, kind in ipairs( kinds ) do
++			local spec = self.FF7FS_BUSTER_SWORDS[ kind ]
++			if spec == nil then
++				ff7fsLog( "[BusterSword] unknown gameplay.buster_sword=" .. tostring( kind ) .. " (on | zack | cloud | off)" )
++			else
++				local ok, err = pcall( self.ff7fsSpawnBusterSwords, self, kind, spec, world, ornamentManager )
++				if not ok then ff7fsLog( "[BusterSword] " .. kind .. " failed: " .. tostring( err ) ) end
++			end
++		end
++	end
++
++	-- [FF7FS local preservation] Buster Sword instant Imitation (user request; only with buster_sword on, only on the
++	-- host that spawned the swords). Called by BattleActionPresenter when the Mimic button is touched on an Imitation
++	-- ornament. Decoys and foreign ornaments return false (native path). On the genuine sword:
++	--   official checks CanImitationBegin( TargetImitationId, false ) (as StBusterSwordOrnament_BP.ValidateCheck),
++	--   official consume SetUnusable( true ) (BP: OutEffect / OutSound, hidden after 1 s; signature bInUnUsable checked),
++	--   then the low-poly body-skin flow: PlayerState:PrepareImitation( id, true ) -> BeginImitation( id, true ) and the
++	--   existing monitor that reverts to the original body on defeat (ff7fsUpdateLegendSkinTransform).
++	-- TargetImitationId comes from the sword's own Mimic materia (Zack sword 10004 Zack, Cloud sword 10006 Anniversary Cloud).
++	MyClass.FF7FS_IMITATION_NAMES = { [ 10001 ] = "Cloud", [ 10004 ] = "Zack Fair", [ 10005 ] = "Cloud (S)", [ 10006 ] = "Cloud Strife" }
++
++	function MyClass:ff7fsBusterSwordInstantImitation( sword )
++		if not isValid( sword ) or sword.bDummy == true then return false end
++		local isOurs = false
++		for _, genuine in pairs( self._ff7fsBusterSwordGenuine or {} ) do
++			if genuine == sword then isOurs = true end
++		end
++		if not isOurs then return false end
++		local id = sword.TargetImitationId or 0
++		local ps = UEDataStore.getPlayerState()
++		local player = isValid( ps ) and ps:GetCurrentCharacter() or nil
++		if id <= 0 or not isValid( player ) then return false end
++		local state = self._ff7fsLegendState
++		if state == "active" or state == "reverting" or state == "wait_prep" then
++			ff7fsLog( "[BusterSword] instant imitation refused: a transformation is already running (" .. tostring( state ) .. ")" )
++			return false
++		end
++		if player.IsImitation ~= nil and player:IsImitation() == true then return false end
++		local okCan, can = pcall( function() return player:CanImitationBegin( id, false ) end )
++		if okCan and can == false then
++			ff7fsLog( "[BusterSword] instant imitation: CanImitationBegin(" .. id .. ") = false (native path)" )
++			return false
++		end
++
++		pcall( sword.SetUnusable, sword, true )
++		local clock = self._ff7fsBotClock or 0.0
++		self._ff7fsLegendTarget = { id = id, name = self.FF7FS_IMITATION_NAMES[ id ] or ( "Imitation " .. id ) }
++		self._ff7fsLegendOrigChar = player
++		self._ff7fsLegendRetries = 0
++		self._ff7fsLegendSawHp = false
++		local okCall, okPrep = pcall( ps.PrepareImitation, ps, id, true )
++		self._ff7fsLegendState = "wait_prep"
++		self._ff7fsLegendPrepAt = clock
++		self._ff7fsLegendNextTick = 0.0
++		ff7fsLog( string.format( "[BusterSword] genuine sword used: instant %s (ImitationId=%d) PrepareImitation call=%s ret=%s",
++			self._ff7fsLegendTarget.name, id, tostring( okCall ), tostring( okPrep ) ) )
++		return true
++	end
++
++	-- [FF7FS local preservation] one official Buster Sword manager: official points, count and genuine/decoy split
++	function MyClass:ff7fsSpawnBusterSwords( kind, spec, world, ornamentManager )
++		local managerClass = slua.loadClass( spec.manager )
++		assert( managerClass ~= nil, "manager class not loaded: " .. spec.manager )
++		local manager = GameplayStatics.SpawnObject( managerClass, ornamentManager )
++		assert( isValid( manager ), "SpawnObject failed" )
++		self._ff7fsBusterSwordManagers = self._ff7fsBusterSwordManagers or {}
++		self._ff7fsBusterSwordManagers[ kind ] = manager -- keep the official manager referenced for the match
++		Global.ff7fsBusterSwordSystem = self -- [FF7FS local preservation] reached by BattleActionPresenter:ff7fsUseBusterSwordInstant (CC_DISABLE_GLOBAL: no new globals)
++
++		local points = GameplayStatics.GetAllActorsOfClass( world, manager:GetTargetPointClass(), nil )
++		local total = ( points ~= nil ) and points:Num() or 0
++		if total == 0 then
++			ff7fsLog( "[BusterSword] " .. kind .. ": no official target points in this map" )
++			return
++		end
++		local okSel, selected = pcall( function()
++			return ornamentManager:SelectRandomTargets( points, self.FF7FS_BUSTER_SWORD_SPAWN_COUNT, true )
++		end )
++		if not okSel or selected == nil then
++			-- the native parameter is TArray<AStOrnamentTargetPointBase*>: retry with a typed copy
++			local typed = slua.Array( EPropertyClass.Object, import( "StOrnamentTargetPointBase" ) )
++			for i = 0, total - 1 do typed:Add( points:Get( i ) ) end
++			selected = ornamentManager:SelectRandomTargets( typed, self.FF7FS_BUSTER_SWORD_SPAWN_COUNT, true )
++		end
++
++		local swords = slua.Array( EPropertyClass.Object, import( "StOrnament" ) )
++		for i = 0, selected:Num() - 1 do
++			local point = selected:Get( i )
++			local sword = ornamentManager:SpawnOrnament( spec.masterId, point:GetTransform(), point, false )
++			if isValid( sword ) then swords:Add( sword ) end
++		end
++		manager:ReceiveSpawnedOrnaments( swords )
++		ff7fsLog( string.format( "[BusterSword] %s: %d official points, %d swords spawned (OrnamentId %d, GenuinCountMax 1)",
++			kind, total, swords:Num(), spec.masterId ) )
++		-- log only: which one the official BP made genuine (StBusterSwordOrnament_BP.bDummy, read by its ValidateCheck)
++		self._ff7fsBusterSwordGenuine = self._ff7fsBusterSwordGenuine or {}
++		for i = 0, swords:Num() - 1 do
++			local sword = swords:Get( i )
++			local loc = sword:K2_GetActorLocation()
++			local genuine = sword.bDummy == false
++			if genuine then self._ff7fsBusterSwordGenuine[ kind ] = sword end
++			ff7fsLog( string.format( "[BusterSword] %s #%d %s at X=%.0f Y=%.0f Z=%.0f", kind, i + 1,
++				genuine and "GENUINE" or "decoy", loc.X, loc.Y, loc.Z ) )
++		end
++	end
++
++	-- [FF7FS local preservation] log only (changes nothing in game): every 5 s, distance and clock direction
++	-- (12 = where the camera looks) from the local player to each genuine sword, so the tester can be guided.
++	function MyClass:ff7fsLogBusterSwordGuide()
++		local genuine = self._ff7fsBusterSwordGenuine
++		if genuine == nil then return end
++		local clock = self._ff7fsBotClock or 0.0
++		if clock < ( self._ff7fsBusterSwordGuideNextAt or 0 ) then return end
++		self._ff7fsBusterSwordGuideNextAt = clock + 5.0
++		local playerState = UEDataStore.getPlayerState()
++		local player = playerState ~= nil and playerState:GetCurrentCharacter() or nil
++		if not isValid( player ) then return end
++		local me = player:K2_GetActorLocation()
++		local yaw = player:GetControlRotation().Yaw
++		for kind, sword in pairs( genuine ) do
++			if not isValid( sword ) or sword.bHidden == true then
++				genuine[ kind ] = nil
++				ff7fsLog( "[BusterSword] guide " .. kind .. ": genuine sword gone (used or removed)" )
++			else
++				local loc = sword:K2_GetActorLocation()
++				local dx, dy, dz = loc.X - me.X, loc.Y - me.Y, loc.Z - me.Z
++				local rel = ( math.deg( math.atan( dy, dx ) ) - yaw ) % 360.0
++				local hour = math.floor( rel / 30.0 + 0.5 ) % 12
++				if hour == 0 then hour = 12 end
++				ff7fsLog( string.format( "[BusterSword] guide %s: %.0f m, %d o'clock (dz %.0f m) me X=%.0f Y=%.0f sword X=%.0f Y=%.0f",
++					kind, math.sqrt( dx * dx + dy * dy ) / 100.0, hour, dz / 100.0, me.X, me.Y, loc.X, loc.Y ) )
++			end
++		end
++	end
++
++	-----------------------------------------------------
+ 	-- onAnnounceRoundStart
+ 	-----------------------------------------------------
+ 	function MyClass:onAnnounceRoundStart( event )
+@@ -770,6 +2598,8 @@
+ 		end
+ 
+ 		local round				= math.floor( event.Value )
++		-- [FF7FS local preservation] DEVELOPMENT ONLY: optional settings.ini force_event (native debug UFUNCTION)
++		pcall( self.ff7fsDevForceExtraMission, self, round )
+ 		local playerCount		= math.floor( event.Value2 )
+ 		local isLastBattle		= math.floor( event.Value3 ) > 0
+ 		local isForceProceeded	= math.floor( event.Value4 ) > 0
+@@ -1132,4 +2962,860 @@
+ 		end
+ 	end
+ 
++	-----------------------------------------------------
++	-- [FF7FS local preservation] VR B-button behind-the-back camera snap
++	-- Whenever the player presses B in Battle VR (mapped to MELEE_ATTACK / SUMMON_ATTACK in ff7fs_openxr.cpp —
++	-- works for ALL weapons, jobs/styles, combos, jump/dash/burst melee, or simply recentering behind the character),
++	-- immediately snap the camera behind the character's back (aligned with ActorYaw) and track any MeleeAimLock /
++	-- combo turns for 0.28s so the character always faces forward / head-on toward the target.
++	-----------------------------------------------------
++	function MyClass:ff7fsEnsureVrBButtonHook()
++		if self._ff7fsVrBInputLayer ~= nil then return end
++		local pc = UEDataStore.getPlayerController()
++		if not isValid( pc ) then return end
++		local iam = InputActionManager and InputActionManager.getInstance and InputActionManager.getInstance() or nil
++		if iam == nil then return end
++		pcall( function()
++			local prio = ( Define and Define.InputLayerPriority and Define.InputLayerPriority.BATTLE_MAIN_UI ) or 0
++			-- Non-blocking input layer (isBlockInput=false) so StPlayerCharacter still executes B/MeleeAttack normally!
++			local layerIdx = iam:addInputLayer( false, prio )
++			if layerIdx ~= nil and layerIdx ~= 0 then
++				self._ff7fsVrBInputLayer = layerIdx
++				local cb = handler( self, self.ff7fsOnVrBButtonAction )
++				if Define and Define.InputActionType then
++					if Define.InputActionType.MELEE_ATTACK ~= nil then
++						local meleeAction = Define.InputActionType.MELEE_ATTACK
++						self._ff7fsVrBMeleeHandler = iam:bindAction( layerIdx, meleeAction, function( ev )
++							self:ff7fsOnVrBButtonAction( meleeAction, ev )
++						end, false )
++					end
++					if Define.InputActionType.SUMMON_ATTACK ~= nil then
++						local summonAction = Define.InputActionType.SUMMON_ATTACK
++						self._ff7fsVrBSummonHandler = iam:bindAction( layerIdx, summonAction, function( ev )
++							self:ff7fsOnVrBButtonAction( summonAction, ev )
++						end, false )
++					end
++				end
++				if ff7fsLog then ff7fsLog( "[VR_B_CAM] bound passthrough B/MELEE_ATTACK listener layer=" .. tostring( layerIdx ) ) end
++			end
++		end )
++	end
++
++	function MyClass:ff7fsCleanupVrBButtonHook()
++		if self._ff7fsVrBInputLayer ~= nil then
++			pcall( function()
++				local iam = InputActionManager and InputActionManager.getInstance and InputActionManager.getInstance() or nil
++				if iam ~= nil then
++					iam:removeInputLayer( self._ff7fsVrBInputLayer )
++				end
++			end )
++			self._ff7fsVrBInputLayer = nil
++			self._ff7fsVrBMeleeHandler = nil
++			self._ff7fsVrBSummonHandler = nil
++		end
++	end
++
++	function MyClass:ff7fsOnVrBButtonAction( actionType, inputEvent )
++		-- 1) On B press during gameplay (not full-screen 2D menus), snap camera behind character's back
++		if inputEvent == EInputEvent.IE_Pressed and not self._ff7fsWasFullScreen2D then
++			local clock = self._ff7fsBotClock or 0
++			self._ff7fsVrMeleeSnapUntil = clock + 0.28
++			pcall( self.ff7fsApplyVrBehindCameraSnap, self, "B_PRESSED" )
++		end
++		-- 2) ALWAYS forward the exact input event directly to BattlePlayer's native bind layer so the
++		--    melee / summon attack executes simultaneously on the exact same frame!
++		pcall( function()
++			local iam = InputActionManager and InputActionManager.getInstance and InputActionManager.getInstance() or nil
++			if iam ~= nil and actionType ~= nil then
++				iam:sendActionEventToBattlePlayer( actionType, inputEvent )
++			end
++		end )
++	end
++
++	function MyClass:ff7fsApplyVrBehindCameraSnap( reason )
++		local ps = UEDataStore.getPlayerState()
++		local player = ( ps ~= nil ) and ps:GetCurrentCharacter() or nil
++		if not isValid( ps ) or not isValid( player ) then return end
++
++		local st = ps:GetPlayerBattleState()
++		if st == EStPlayerBattleState.Dead
++			or st == EStPlayerBattleState.Spectating
++			or st == EStPlayerBattleState.Result
++			or st == EStPlayerBattleState.LeaveBattle
++			or st == EStPlayerBattleState.Departure then
++			return
++		end
++
++		-- Skip while aiming down gun sights/scope
++		local isAds = false
++		pcall( function()
++			if player.IsOnADSView ~= nil and player:IsOnADSView( true ) == true then isAds = true end
++		end )
++		if isAds then return end
++
++		-- Skip while seated inside cars/bikes/helicopters so we never fight the vehicle camera
++		local inVehicle = false
++		pcall( function()
++			if player.GetRideMode ~= nil and EStRideMode ~= nil then
++				local rm = player:GetRideMode()
++				if rm ~= nil and rm ~= EStRideMode.None and rm ~= 0 then
++					inVehicle = true
++				end
++			end
++		end )
++		if inVehicle then return end
++
++		local actRot = player:K2_GetActorRotation()
++		if actRot == nil then return end
++		local targetYaw = actRot.Yaw
++
++		local prevCamYaw = targetYaw
++		local camPitch = -8.0
++		if isValid( player.SpringArm ) then
++			pcall( function()
++				local curRel = player.SpringArm:K2_GetComponentRotation()
++				if curRel ~= nil then
++					if curRel.Yaw ~= nil then prevCamYaw = curRel.Yaw end
++					if curRel.Pitch ~= nil then
++						camPitch = math.max( -18.0, math.min( 12.0, curRel.Pitch ) )
++					end
++				end
++			end )
++		end
++
++		local rot = FRotator( camPitch, targetYaw, 0.0 )
++		local pc = UEDataStore.getPlayerController()
++		if isValid( pc ) and pc.SetControlRotation ~= nil then
++			pcall( pc.SetControlRotation, pc, rot )
++		end
++		if isValid( player.SpringArm ) then
++			pcall( player.SpringArm.K2_SetRelativeRotation, player.SpringArm, rot, false, FHitResult(), true )
++		end
++		pcall( function()
++			player.ActorDirection = targetYaw
++		end )
++		-- Keep 1P VR two-way yaw tracker synchronized so it never fights the snap on the next frame
++		if self._ff7fsVrFpActive then
++			self._ff7fsVrPrevCtrlYaw = targetYaw
++			self._ff7fsVrPrevBodyYaw = targetYaw
++		end
++
++		if reason ~= nil and ff7fsLog then
++			local clock = self._ff7fsBotClock or 0
++			if clock >= ( self._ff7fsVrBCamNextLog or 0 ) then
++				self._ff7fsVrBCamNextLog = clock + 1.5
++				local combo = 0
++				pcall( function() combo = tonumber( player.ComboCount ) or 0 end )
++				ff7fsLog( string.format( "[VR_B_CAM] src=%s camYaw=%.1f -> actYaw=%.1f pitch=%.1f combo=%d fp=%s",
++					tostring( reason ), prevCamYaw, targetYaw, camPitch, combo, tostring( self._ff7fsVrFpActive == true ) ) )
++			end
++		end
++	end
++
++	function MyClass:ff7fsUpdateVrMeleeBehindCamera( dt )
++		-- Lazily bind non-blocking B (MELEE_ATTACK / SUMMON_ATTACK) listener once PlayerController is ready
++		if self._ff7fsVrBInputLayer == nil then
++			pcall( self.ff7fsEnsureVrBButtonHook, self )
++		end
++
++		local ps = UEDataStore.getPlayerState()
++		local player = ( ps ~= nil ) and ps:GetCurrentCharacter() or nil
++		if not isValid( ps ) or not isValid( player ) then return end
++
++		-- Backup detection via real StPlayerCharacter_BP melee properties (ComboCount, bAttackingBurstAbility,
++		-- IsMeleeAttackAnimMontagePlaying) to track multi-hit combos & MeleeAimLock turns cleanly across all jobs.
++		local combo = 0
++		local burstNow = false
++		local montageNow = false
++		pcall( function()
++			if player.ComboCount ~= nil then
++				combo = tonumber( player.ComboCount ) or 0
++			end
++			if player.bAttackingBurstAbility == true then
++				burstNow = true
++			end
++			if player.IsMeleeAttackAnimMontagePlaying ~= nil and player:IsMeleeAttackAnimMontagePlaying() == true then
++				montageNow = true
++			end
++		end )
++
++		local clock = self._ff7fsBotClock or 0
++		local prevCombo = self._ff7fsVrPrevCombo or 0
++		local prevBurst = self._ff7fsVrPrevBurst == true
++		local prevMontage = self._ff7fsVrPrevMontage == true
++		self._ff7fsVrPrevCombo = combo
++		self._ff7fsVrPrevBurst = burstNow
++		self._ff7fsVrPrevMontage = montageNow
++
++		local startedCombo = ( combo > 0 and combo ~= prevCombo )
++			or ( burstNow and not prevBurst )
++			or ( montageNow and not prevMontage )
++
++		if startedCombo then
++			self._ff7fsVrMeleeSnapUntil = clock + 0.24
++			pcall( self.ff7fsApplyVrBehindCameraSnap, self, "MELEE_COMBO" )
++			return
++		end
++
++		if self._ff7fsVrMeleeSnapUntil == nil or clock > self._ff7fsVrMeleeSnapUntil then
++			return
++		end
++
++		pcall( self.ff7fsApplyVrBehindCameraSnap, self, nil )
++	end
++
++	-----------------------------------------------------
++	-- [FF7FS local preservation] Snap buried Shinra boxes (StBox_BP / StUsedBox_BP / StStashBox_BP),
++	-- CrashBoxes (S/M/L), Barrels, TreasureBoxes & PickupItems (weapons/materia/ammo/potions)
++	-- onto the real streamed static floor mesh using crash-safe CommonUtility.useLineTraceSingle
++	-- (ECC_WorldStatic + native StBattleLibrary TArray factories).
++	-----------------------------------------------------
++	local function ff7fsGetLootBottomOffset( actor, kind, nameStr )
++		local ls = string.lower( nameStr or "" )
++		if kind == "treasure" then
++			return 0.0
++		end
++		if kind == "box" then
++			if string.find( ls, "crashboxgroupl", 1, true ) or string.find( ls, "crashboxl", 1, true ) then
++				return 96.0
++			elseif string.find( ls, "crashboxgroupm", 1, true ) or string.find( ls, "crashboxm", 1, true ) then
++				return 64.0
++			elseif string.find( ls, "crashboxgroups", 1, true ) or string.find( ls, "crashboxs", 1, true ) then
++				return 32.0
++			elseif string.find( ls, "stashbox", 1, true ) then
++				return 85.0
++			elseif string.find( ls, "pumpkinbox", 1, true ) then
++				return 30.0
++			elseif string.find( ls, "stbox", 1, true ) or string.find( ls, "usedbox", 1, true ) or string.find( ls, "barrel", 1, true ) then
++				return 40.0
++			end
++			local okOff, dynOff = pcall( function()
++				local m = actor.Mesh or actor.OrnamentSkeletalMeshComponent or actor.StaticMeshComponent
++				if isValid( m ) and m.K2_GetRelativeLocation ~= nil then
++					local rl = m:K2_GetRelativeLocation()
++					if rl ~= nil and rl.Z ~= nil and rl.Z < -4.0 and rl.Z > -160.0 then
++						return -rl.Z
++					end
++				end
++				local bc = actor.BoxComponent
++				if isValid( bc ) and bc.GetScaledBoxExtent ~= nil then
++					local ex = bc:GetScaledBoxExtent()
++					if ex ~= nil and ex.Z ~= nil and ex.Z >= 10.0 and ex.Z <= 160.0 then
++						return ex.Z
++					end
++				end
++				return nil
++			end )
++			if okOff and type( dynOff ) == "number" then
++				return dynOff
++			end
++			return 40.0
++		end
++		local okRel, meshRelZ = pcall( function()
++			local m = actor.Mesh or actor.StaticMeshComponent
++			if isValid( m ) and m.K2_GetRelativeLocation ~= nil then
++				local rl = m:K2_GetRelativeLocation()
++				if rl ~= nil and rl.Z ~= nil then return rl.Z end
++			end
++			return 0.0
++		end )
++		meshRelZ = ( okRel and type( meshRelZ ) == "number" ) and meshRelZ or 0.0
++		if meshRelZ > 4.0 then
++			return 2.0
++		elseif meshRelZ < -4.0 and meshRelZ > -100.0 then
++			return -meshRelZ
++		end
++		if string.find( ls, "materia", 1, true ) or string.find( ls, "ma51", 1, true ) then
++			return 12.0
++		end
++		return 8.0
++	end
++
++	function MyClass:ff7fsSnapBuriedLootToGround()
++		local world = UEDataStore.getWorldContext()
++		local myPs = UEDataStore.getPlayerState()
++		local player = ( myPs ~= nil ) and myPs:GetCurrentCharacter() or nil
++		if not isValid( world ) or not isValid( myPs ) or not isValid( player ) then return end
++		if myPs:GetPlayerBattleState() ~= EStPlayerBattleState.Battle then return end
++
++		local isAirborne = false
++		pcall( function()
++			local mv = player.CharacterMovement
++			if isValid( mv ) and mv.IsFalling ~= nil and mv:IsFalling() == true then
++				isAirborne = true
++			end
++		end )
++		if isAirborne then return end
++
++		local myLoc = player:K2_GetActorLocation()
++		if myLoc == nil then return end
++
++		local clock = self._ff7fsBotClock or 0.0
++		if clock < 6.0 then return end
++
++		self._ff7fsSnapDone = self._ff7fsSnapDone or {}
++		self._ff7fsSnapRetryAt = self._ff7fsSnapRetryAt or {}
++		self._ff7fsSnapGrid = self._ff7fsSnapGrid or {}
++		self._ff7fsSnapIndexedKeys = self._ff7fsSnapIndexedKeys or {}
++
++		if self._ff7fsSnapBaseClasses == nil then
++			local baseDefs = {
++				{ name = "StBoxObstacleBase", kind = "box" },
++				{ name = "StPickupItem",      kind = "pickup" },
++				{ name = "StTreasureBox",     kind = "treasure" },
++			}
++			local loaded = {}
++			local loadedNames = {}
++			local hasBoxBase = false
++			for _, def in ipairs( baseDefs ) do
++				local okImp, cls = pcall( import, def.name )
++				if okImp and cls ~= nil then
++					loaded[ #loaded + 1 ] = { cls = cls, kind = def.kind, name = def.name }
++					loadedNames[ #loadedNames + 1 ] = def.name
++					if def.name == "StBoxObstacleBase" then hasBoxBase = true end
++				end
++			end
++			if not hasBoxBase then
++				local bpFallbacks = {
++					{ path = "/Game/Ornament/Obstacle/Box/ShinraBox/StBox_BP.StBox_BP_C", kind = "box", name = "StBox_BP" },
++					{ path = "/Game/Ornament/Obstacle/Box/CrashBox/StCrashBoxS_BP.StCrashBoxS_BP_C", kind = "box", name = "StCrashBoxS_BP" },
++					{ path = "/Game/Ornament/Obstacle/Box/CrashBox/StCrashBoxM_BP.StCrashBoxM_BP_C", kind = "box", name = "StCrashBoxM_BP" },
++				}
++				for _, fb in ipairs( bpFallbacks ) do
++					local okFb, cls = pcall( function()
++						if LuaUtility ~= nil and LuaUtility.loadClass ~= nil then
++							return LuaUtility.loadClass( fb.path )
++						end
++						return slua.loadClass( fb.path, world )
++					end )
++					if okFb and cls ~= nil then
++						loaded[ #loaded + 1 ] = { cls = cls, kind = fb.kind, name = fb.name }
++						loadedNames[ #loadedNames + 1 ] = fb.name
++					end
++				end
++			end
++			self._ff7fsSnapBaseClasses = loaded
++			self._ff7fsSnapBaseNames = table.concat( loadedNames, "," )
++			self._ff7fsSnapScanIdx = 1
++			self._ff7fsSnapNextScanAt = clock + 1.0
++			self._ff7fsSnapTotalIndexed = 0
++			pcall( ff7fsLog, "[GroundSnap] baseClasses=" .. self._ff7fsSnapBaseNames )
++		end
++
++		local objTypes = self._ff7fsSnapStaticObjTypes
++		if objTypes == nil then
++			pcall( function()
++				if StBattleLibrary ~= nil and StBattleLibrary.GetEmptyTraceSignalObjectTypes ~= nil and ECollisionChannel ~= nil then
++					local ot = StBattleLibrary.GetEmptyTraceSignalObjectTypes()
++					if ot ~= nil and ot.Add ~= nil then
++						ot:Add( StBattleLibrary.ConvertToObjectType( ECollisionChannel.ECC_WorldStatic ) )
++						objTypes = ot
++					end
++				end
++			end )
++			self._ff7fsSnapStaticObjTypes = objTypes
++		end
++		if objTypes == nil or CommonUtility == nil or CommonUtility.useLineTraceSingle == nil then return end
++
++		local CELL_SIZE = 4000.0
++		local function indexActor( a, kind )
++			if not isValid( a ) then return end
++			local key = tostring( a )
++			if self._ff7fsSnapIndexedKeys[ key ] or self._ff7fsSnapDone[ key ] then return end
++			local okLoc, loc = pcall( a.K2_GetActorLocation, a )
++			if not okLoc or loc == nil or loc.Z == nil or loc.Z < -50000.0 then return end
++			local bx = math.floor( loc.X / CELL_SIZE )
++			local by = math.floor( loc.Y / CELL_SIZE )
++			local bkey = tostring( bx ) .. "," .. tostring( by )
++			local bucket = self._ff7fsSnapGrid[ bkey ]
++			if bucket == nil then
++				bucket = {}
++				self._ff7fsSnapGrid[ bkey ] = bucket
++			end
++			self._ff7fsSnapIndexedKeys[ key ] = true
++			self._ff7fsSnapTotalIndexed = ( self._ff7fsSnapTotalIndexed or 0 ) + 1
++			bucket[ #bucket + 1 ] = { actor = a, key = key, kind = kind, x = loc.X, y = loc.Y, z = loc.Z }
++		end
++
++		local scanIdx = self._ff7fsSnapScanIdx or 1
++		if scanIdx > #self._ff7fsSnapBaseClasses then
++			local lastScan = self._ff7fsSnapLastScanLoc
++			if lastScan ~= nil then
++				local sdx, sdy = myLoc.X - lastScan.X, myLoc.Y - lastScan.Y
++				if ( sdx * sdx + sdy * sdy ) > ( 22000.0 * 22000.0 ) and clock >= ( self._ff7fsSnapNextScanAt or 0.0 ) then
++					self._ff7fsSnapScanIdx = 1
++					scanIdx = 1
++				end
++			end
++		end
++		if scanIdx <= #self._ff7fsSnapBaseClasses and clock >= ( self._ff7fsSnapNextScanAt or 0.0 ) then
++			local info = self._ff7fsSnapBaseClasses[ scanIdx ]
++			self._ff7fsSnapScanIdx = scanIdx + 1
++			self._ff7fsSnapNextScanAt = clock + 2.5
++			if scanIdx == #self._ff7fsSnapBaseClasses then
++				self._ff7fsSnapLastScanLoc = { X = myLoc.X, Y = myLoc.Y }
++			end
++			if info ~= nil and info.cls ~= nil then
++				local okA, actors = pcall( GameplayStatics.GetAllActorsOfClass, world, info.cls, nil )
++				if okA and actors ~= nil then
++					if actors.Num ~= nil and actors.Get ~= nil then
++						for i = 0, actors:Num() - 1 do pcall( indexActor, actors:Get( i ), info.kind ) end
++					elseif type( actors ) == "table" then
++						for _, a in pairs( actors ) do pcall( indexActor, a, info.kind ) end
++					end
++				end
++			end
++			return
++		end
++
++		pcall( function()
++			local uiState = UEDataStore.getBattleUIState()
++			if isValid( uiState ) and uiState.PickupItems ~= nil then
++				local list = uiState.PickupItems
++				if list.Num ~= nil and list.Get ~= nil then
++					for i = 0, list:Num() - 1 do pcall( indexActor, list:Get( i ), "pickup" ) end
++				elseif type( list ) == "table" then
++					for _, a in pairs( list ) do pcall( indexActor, a, "pickup" ) end
++				end
++			end
++		end )
++
++		local MAX_TRACES_PER_TICK = 4
++		local RANGE_SQ = 3600.0 * 3600.0
++		local cx = math.floor( myLoc.X / CELL_SIZE )
++		local cy = math.floor( myLoc.Y / CELL_SIZE )
++		local tracesDone = 0
++		local snappedBoxes = 0
++		local snappedPickups = 0
++		local failedMoves = 0
++
++		for ox = -1, 1 do
++			if tracesDone >= MAX_TRACES_PER_TICK then break end
++			for oy = -1, 1 do
++				if tracesDone >= MAX_TRACES_PER_TICK then break end
++				local bucket = self._ff7fsSnapGrid[ tostring( cx + ox ) .. "," .. tostring( cy + oy ) ]
++				if bucket ~= nil then
++					for _, entry in ipairs( bucket ) do
++						if tracesDone >= MAX_TRACES_PER_TICK then break end
++						local key = entry.key
++						if not self._ff7fsSnapDone[ key ] and clock >= ( self._ff7fsSnapRetryAt[ key ] or 0.0 ) then
++							local dx, dy = entry.x - myLoc.X, entry.y - myLoc.Y
++							if ( dx * dx + dy * dy ) <= RANGE_SQ then
++								local a = entry.actor
++								if not isValid( a ) then
++									self._ff7fsSnapDone[ key ] = true
++								else
++									local okHid, isHid = pcall( function()
++										return ( a.IsHidden ~= nil ) and ( a:IsHidden() == true )
++									end )
++									if okHid and isHid then
++										self._ff7fsSnapDone[ key ] = true
++									else
++										local okLoc, loc = pcall( a.K2_GetActorLocation, a )
++										if not okLoc or loc == nil or loc.Z == nil then
++											self._ff7fsSnapDone[ key ] = true
++										else
++											tracesDone = tracesDone + 1
++											local ign = nil
++											pcall( function()
++												if StBattleLibrary ~= nil and StBattleLibrary.GetEmptyTraceSignalIgnoreActors ~= nil then
++													ign = StBattleLibrary.GetEmptyTraceSignalIgnoreActors()
++													if ign ~= nil and ign.Add ~= nil then
++														ign:Add( player )
++														ign:Add( a )
++													end
++												end
++											end )
++											if ign ~= nil then
++												local bottomOffset = ff7fsGetLootBottomOffset( a, entry.kind, key )
++												local probeUp = math.max( 110.0, bottomOffset + 50.0 )
++												local startZ = loc.Z + probeUp
++												local endZ = loc.Z - 260.0
++
++												local okT, isHit, hitRes = pcall(
++													CommonUtility.useLineTraceSingle,
++													FVector( loc.X, loc.Y, startZ ),
++													FVector( loc.X, loc.Y, endZ ),
++													objTypes, ign, false
++												)
++
++												local startPen = false
++												if okT and isHit == true and hitRes ~= nil then
++													pcall( function()
++														if hitRes.bStartPenetrating == true then
++															startPen = true
++														elseif hitRes.ImpactPoint ~= nil and hitRes.ImpactPoint.Z ~= nil and hitRes.ImpactPoint.Z >= ( startZ - 1.0 ) then
++															startPen = true
++														end
++													end )
++												end
++												if startPen then
++													local hiStartZ = loc.Z + 260.0
++													local okT2, isHit2, hitRes2 = pcall(
++														CommonUtility.useLineTraceSingle,
++														FVector( loc.X, loc.Y, hiStartZ ),
++														FVector( loc.X, loc.Y, loc.Z - 40.0 ),
++														objTypes, ign, false
++													)
++													if okT2 and isHit2 == true and hitRes2 ~= nil then
++														okT, isHit, hitRes = okT2, isHit2, hitRes2
++														startZ = hiStartZ
++														startPen = false
++														pcall( function()
++															if hitRes.bStartPenetrating == true then
++																startPen = true
++															elseif hitRes.ImpactPoint ~= nil and hitRes.ImpactPoint.Z ~= nil and hitRes.ImpactPoint.Z >= ( startZ - 1.0 ) then
++																startPen = true
++															end
++														end )
++													end
++												end
++
++												if okT and isHit == true and not startPen and hitRes ~= nil and hitRes.ImpactPoint ~= nil and hitRes.ImpactPoint.Z ~= nil then
++													local validFloor = true
++													pcall( function()
++														if hitRes.ImpactNormal ~= nil and hitRes.ImpactNormal.Z ~= nil and hitRes.ImpactNormal.Z < 0.55 then
++															validFloor = false
++														end
++														if hitRes.Actor ~= nil and self._ff7fsSnapIndexedKeys[ tostring( hitRes.Actor ) ] then
++															validFloor = false
++														end
++													end )
++													if validFloor then
++														local floorZ = hitRes.ImpactPoint.Z
++														local targetZ = floorZ + bottomOffset
++														local buried = targetZ - loc.Z
++														if buried > 4.0 and buried < 240.0 then
++															local mobChanged = false
++															local okMove, moved = pcall( a.K2_SetActorLocation, a, FVector( loc.X, loc.Y, targetZ ), false, FHitResult(), true )
++															local okPost, postLoc = pcall( a.K2_GetActorLocation, a )
++															local didMove = ( okPost and postLoc ~= nil and postLoc.Z ~= nil and math.abs( postLoc.Z - targetZ ) <= 4.0 )
++															if not didMove then
++																pcall( function()
++																	local root = a.RootComponent
++																	if root == nil and a.K2_GetRootComponent ~= nil then
++																		root = a:K2_GetRootComponent()
++																	end
++																	if isValid( root ) and root.SetMobility ~= nil and EComponentMobility ~= nil and EComponentMobility.Movable ~= nil then
++																		root:SetMobility( EComponentMobility.Movable )
++																		mobChanged = true
++																	end
++																end )
++																okMove, moved = pcall( a.K2_SetActorLocation, a, FVector( loc.X, loc.Y, targetZ ), false, FHitResult(), true )
++																okPost, postLoc = pcall( a.K2_GetActorLocation, a )
++																didMove = ( okPost and postLoc ~= nil and postLoc.Z ~= nil and math.abs( postLoc.Z - targetZ ) <= 4.0 )
++															end
++
++															if didMove then
++																if entry.kind == "pickup" then
++																	snappedPickups = snappedPickups + 1
++																	self._ff7fsTotalSnappedPickups = ( self._ff7fsTotalSnappedPickups or 0 ) + 1
++																else
++																	snappedBoxes = snappedBoxes + 1
++																	self._ff7fsTotalSnappedBoxes = ( self._ff7fsTotalSnappedBoxes or 0 ) + 1
++																end
++																self._ff7fsTotalSnappedLoot = ( self._ff7fsTotalSnappedLoot or 0 ) + 1
++																entry.z = postLoc.Z
++																if self._ff7fsTotalSnappedLoot <= 12 then
++																	pcall( ff7fsLog, string.format( "[GroundSnap] lifted %s(%s) +%.1fcm (z %.1f -> %.1f, floor=%.1f, off=%.1f, mob=%s)",
++																		key, entry.kind, buried, loc.Z, postLoc.Z, floorZ, bottomOffset, tostring( mobChanged ) ) )
++																end
++																self._ff7fsSnapDone[ key ] = true
++															else
++																failedMoves = failedMoves + 1
++																self._ff7fsTotalSnapFailed = ( self._ff7fsTotalSnapFailed or 0 ) + 1
++																if self._ff7fsTotalSnapFailed <= 6 then
++																	pcall( ff7fsLog, string.format( "[GroundSnap] MOVE_BLOCKED %s(%s) want=%.1f got=%.1f ok=%s ret=%s mob=%s",
++																		key, entry.kind, targetZ, ( okPost and postLoc and postLoc.Z ) or -9999.0,
++																		tostring( okMove ), tostring( moved ), tostring( mobChanged ) ) )
++																end
++																self._ff7fsSnapDone[ key ] = true
++															end
++														else
++															self._ff7fsSnapDone[ key ] = true
++														end
++													else
++														self._ff7fsSnapRetryAt[ key ] = clock + 4.0
++													end
++												else
++													self._ff7fsSnapRetryAt[ key ] = clock + 3.0
++												end
++											end
++										end
++									end
++								end
++							end
++						end
++					end
++				end
++			end
++		end
++
++		local snappedTotalTick = snappedBoxes + snappedPickups
++		if ( not self._ff7fsGroundSnapInitDiagSent and ( self._ff7fsSnapScanIdx or 1 ) > #self._ff7fsSnapBaseClasses )
++			or ( ( snappedTotalTick > 0 or failedMoves > 0 ) and clock >= ( self._ff7fsGroundSnapNextDiag or 0.0 ) ) then
++			self._ff7fsGroundSnapInitDiagSent = true
++			self._ff7fsGroundSnapNextDiag = clock + 20.0
++			pcall( function()
++				if ConnectionManager and ConnectionManager.getInstance and ConnectionManager.getInstance().sendDiagLog then
++					ConnectionManager.getInstance():sendDiagLog( "GROUND_SNAP",
++						string.format( "cls=%s indexed=%d total=%d boxes=%d pickups=%d failed=%d",
++							self._ff7fsSnapBaseNames or "none",
++							self._ff7fsSnapTotalIndexed or 0,
++							self._ff7fsTotalSnappedLoot or 0,
++							self._ff7fsTotalSnappedBoxes or 0,
++							self._ff7fsTotalSnappedPickups or 0,
++							self._ff7fsTotalSnapFailed or 0 ) )
++				end
++			end )
++		end
++	end
++
++	-- [FF7FS local preservation] Equipping PS1 low-poly Cloud (75303103), Zack (75403051), or Sephiroth (75303110)
++	-- in Barracks automatically transforms the player upon landing into the full high-poly Legend hero with exact
++	-- head, body, signature weapon (Buster Sword / Masamune) and exclusive techniques!
++	local FF7FS_LOWPOLY_TO_LEGEND = {
++		[ 75303103 ] = { id = 10006, name = "Cloud Strife" }, -- StAnniversaryCloudCharacter_BP (Buster Sword + Cross-Slash + Punisher/Fire/Cure Lv3)
++		[ 75403051 ] = { id = 10004, name = "Zack Fair" },    -- StZackCharacter_BP (Buster Sword + Chain Slash + Vigor/Fire/Cure Lv3)
++		[ 75303110 ] = { id = 30001, name = "Sephiroth" },    -- StSephirothVariantCharacter_BP (Masamune + Cometeor + Shadow Flare + Hell's Gate + Zanshin)
++	}
++
++	function MyClass:ff7fsUpdateLegendSkinTransform()
++		if self._ff7fsLegendState == "done" or self._ff7fsLegendState == "none" then return end
++		local clock = self._ff7fsBotClock or 0.0
++		if clock < ( self._ff7fsLegendNextTick or 0.0 ) then return end
++		local isActiveOrRev = ( self._ff7fsLegendState == "active" or self._ff7fsLegendState == "reverting" )
++		self._ff7fsLegendNextTick = clock + ( isActiveOrRev and 0.08 or 0.25 )
++
++		if self._ff7fsLegendTarget == nil then
++			local bodyId = 0
++			pcall( function()
++				local f = io.open( "/data/user/0/com.square_enix.android_googleplay.ff7fsww/files/ff7fs_body_skin.txt", "r" )
++				if f then
++					local txt = f:read( 32 )
++					f:close()
++					bodyId = tonumber( txt ) or 0
++				end
++			end )
++			local tgt = FF7FS_LOWPOLY_TO_LEGEND[ bodyId ]
++			if tgt == nil then
++				self._ff7fsLegendState = "none"
++				return
++			end
++			self._ff7fsLegendTarget = tgt
++			self._ff7fsLegendState = "wait_land"
++			self._ff7fsLegendRetries = 0
++			self._ff7fsLegendOrigChar = nil
++			self._ff7fsLegendSawHp = false
++			pcall( ff7fsLog, string.format( "[LegendTransform] Equipped low-poly body=%d -> queued %s (ImitationId=%d) on landing",
++				bodyId, tgt.name, tgt.id ) )
++		end
++
++		local ps = UEDataStore.getPlayerState()
++		if not isValid( ps ) then return end
++		local player = ps:GetCurrentCharacter()
++		local pc = UEDataStore.getPlayerController()
++
++		-- Monitor active Imitation hero: AnniversaryCloud (10006), Zack (10004), and SephirothVariant (30001)
++		-- were authored for Event/Variant modes where reaching 0 HP hides/destroys the pawn without calling
++		-- AStPlayerState::EndImitation(). Detect defeat/downed immediately and call EndImitation(player) so
++		-- the player cleanly reverts to their original low-poly SOLDIER body with intact HP and keeps playing!
++		if self._ff7fsLegendState == "active" then
++			if not isValid( player ) then
++				self._ff7fsLegendState = "reverting"
++				self._ff7fsLegendRevertTicks = 0
++				pcall( ps.EndImitation, ps, self._ff7fsLegendPawn )
++				pcall( ff7fsLog, "[LegendTransform] Imitation pawn became invalid -> reverting to original low-poly body" )
++				return
++			end
++			local stillImit = false
++			pcall( function()
++				if player.IsImitation ~= nil and player:IsImitation() == true then stillImit = true end
++			end )
++			if not stillImit then
++				self._ff7fsLegendState = "reverting"
++				self._ff7fsLegendRevertTicks = 0
++				pcall( ff7fsLog, "[LegendTransform] Engine reverted Imitation -> verifying original low-poly body" )
++				return
++			end
++
++			local isDead, isDowned, isHidden = false, false, false
++			local hpRate = 1.0
++			pcall( function() if player.IsDead ~= nil and player:IsDead() == true then isDead = true end end )
++			pcall( function() if player.IsDowned ~= nil and player:IsDowned() == true then isDowned = true end end )
++			pcall( function() if player.IsDownedOrBurst ~= nil and player:IsDownedOrBurst() == true then isDowned = true end end )
++			pcall( function() if player.bHidden == true then isHidden = true end end )
++			pcall( function()
++				if player.GetHealthRate ~= nil then
++					hpRate = tonumber( player:GetHealthRate() ) or 1.0
++				elseif player.GetDisplayHealthRate ~= nil then
++					hpRate = ( tonumber( player:GetDisplayHealthRate() ) or 100.0 ) / 100.0
++				end
++			end )
++			if hpRate > 0.01 then self._ff7fsLegendSawHp = true end
++			local hpZero = ( self._ff7fsLegendSawHp == true and hpRate <= 0.001 )
++
++			if isDead or isDowned or hpZero or isHidden then
++				local okEnd, retEnd = pcall( ps.EndImitation, ps, player )
++				if not ( okEnd and retEnd == true ) and ps.CancelImitation ~= nil then
++					pcall( ps.CancelImitation, ps )
++				end
++				pcall( ff7fsLog, string.format(
++					"[LegendTransform] %s defeated (dead=%s downed=%s hp=%.3f hidden=%s) -> EndImitation ok=%s ret=%s",
++					self._ff7fsLegendTarget.name, tostring( isDead ), tostring( isDowned ), hpRate,
++					tostring( isHidden ), tostring( okEnd ), tostring( retEnd ) ) )
++				self._ff7fsLegendState = "reverting"
++				self._ff7fsLegendRevertTicks = 0
++				self._ff7fsLegendRevertRetries = 0
++			end
++			return
++		end
++
++		-- Post-revert safety pass: ensure the original low-poly SOLDIER body is visible, collidable & possessed
++		if self._ff7fsLegendState == "reverting" then
++			self._ff7fsLegendRevertTicks = ( self._ff7fsLegendRevertTicks or 0 ) + 1
++			local stillImit = false
++			if isValid( player ) then
++				pcall( function()
++					if player.IsImitation ~= nil and player:IsImitation() == true then stillImit = true end
++				end )
++			end
++			if stillImit then
++				self._ff7fsLegendRevertRetries = ( self._ff7fsLegendRevertRetries or 0 ) + 1
++				pcall( ps.EndImitation, ps, player )
++				if self._ff7fsLegendRevertRetries >= 6 then
++					local orig = self._ff7fsLegendOrigChar
++					if isValid( orig ) then
++						local loc = nil
++						pcall( function() loc = player:K2_GetActorLocation() end )
++						if loc ~= nil then pcall( orig.K2_SetActorLocation, orig, loc, false, nil, true ) end
++						pcall( orig.SetActorHiddenInGame, orig, false )
++						pcall( orig.SetActorEnableCollision, orig, true )
++						if isValid( pc ) then pcall( pc.Possess, pc, orig ) end
++						pcall( player.K2_DestroyActor, player )
++						pcall( ff7fsLog, "[LegendTransform] Fallback re-possessed original low-poly body!" )
++					end
++					self._ff7fsHeadHiddenState = nil
++					self._ff7fsLegendState = "done"
++				end
++				return
++			end
++
++			local targetChar = isValid( player ) and player or self._ff7fsLegendOrigChar
++			if isValid( targetChar ) then
++				pcall( targetChar.SetActorHiddenInGame, targetChar, false )
++				pcall( targetChar.SetActorEnableCollision, targetChar, true )
++				pcall( function()
++					if targetChar.Mesh ~= nil then
++						if targetChar.Mesh.SetHiddenInGame ~= nil then targetChar.Mesh:SetHiddenInGame( false, true ) end
++						if targetChar.Mesh.SetVisibility ~= nil then targetChar.Mesh:SetVisibility( true, true ) end
++					end
++				end )
++				pcall( function()
++					if isValid( pc ) and pc.K2_GetPawn ~= nil and pc:K2_GetPawn() ~= targetChar and pc.Possess ~= nil then
++						pc:Possess( targetChar )
++					end
++				end )
++				-- Re-sync 1P/3P VR head visibility to restored modular low-poly SOLDIER body
++				self._ff7fsHeadHiddenState = nil
++			end
++			if self._ff7fsLegendRevertTicks >= 6 then
++				pcall( ff7fsLog, "[LegendTransform] Reverted cleanly to original low-poly body — match continues!" )
++				self._ff7fsLegendState = "done"
++			end
++			return
++		end
++
++		if not isValid( player ) then return end
++
++		-- Detect transition into active Imitation!
++		local alreadyImit = false
++		pcall( function()
++			if player.IsImitation ~= nil and player:IsImitation() == true then alreadyImit = true end
++		end )
++		if alreadyImit then
++			self._ff7fsLegendState = "active"
++			self._ff7fsLegendPawn = player
++			self._ff7fsLegendSawHp = false
++			self._ff7fsHeadHiddenState = nil
++			local dur = 0
++			pcall( function() if player.GetImitationDuration ~= nil then dur = player:GetImitationDuration() end end )
++			pcall( ff7fsLog, string.format( "[LegendTransform] ACTIVE! %s (id=%d) duration=%.0fs (monitoring for clean revert on defeat)",
++				self._ff7fsLegendTarget.name, self._ff7fsLegendTarget.id, tonumber( dur ) or 0 ) )
++			return
++		end
++
++		-- Only trigger in Battle once the player has cleanly landed on the ground (not skydiving / not in helicopter)
++		local bState = nil
++		pcall( function() bState = ps:GetPlayerBattleState() end )
++		if bState ~= EStPlayerBattleState.Battle then return end
++
++		if self._ff7fsLegendState == "wait_land" then
++			local airborne, inVeh, grounded = false, false, false
++			pcall( function()
++				if type( player.IsJumpOff ) == "function" and player:IsJumpOff() == true then airborne = true end
++			end )
++			pcall( function()
++				if player.IsGlider == true then airborne = true end
++			end )
++			pcall( function()
++				if type( player.GetRideMode ) == "function" and EStRideMode ~= nil and EStRideMode.NotRiding ~= nil then
++					if player:GetRideMode() ~= EStRideMode.NotRiding then inVeh = true end
++				end
++			end )
++			pcall( function()
++				if player.CharacterMovement ~= nil and type( player.CharacterMovement.IsMovingOnGround ) == "function" then
++					if player.CharacterMovement:IsMovingOnGround() == true then grounded = true end
++				end
++			end )
++			if airborne or inVeh or not grounded then
++				self._ff7fsLegendGroundedAt = nil
++				return
++			end
++			if self._ff7fsLegendGroundedAt == nil then
++				self._ff7fsLegendGroundedAt = clock
++				return
++			end
++			if ( clock - self._ff7fsLegendGroundedAt ) < 0.6 then return end
++
++			-- Save reference to the original low-poly SOLDIER body before transforming
++			self._ff7fsLegendOrigChar = player
++			-- Step 1: Pre-load & spawn the Legend character via native AStPlayerState::PrepareImitation(id, bForce)
++			local okCall, okPrep = pcall( ps.PrepareImitation, ps, self._ff7fsLegendTarget.id, true )
++			pcall( ff7fsLog, string.format( "[LegendTransform] PrepareImitation(%d, true) call=%s ret=%s",
++				self._ff7fsLegendTarget.id, tostring( okCall ), tostring( okPrep ) ) )
++			self._ff7fsLegendState = "wait_prep"
++			self._ff7fsLegendPrepAt = clock
++			return
++		end
++
++		if self._ff7fsLegendState == "wait_prep" then
++			local prepReady = false
++			pcall( function()
++				if ps.GetPreparedImitationCharacter ~= nil then
++					local pcChar = ps:GetPreparedImitationCharacter()
++					if isValid( pcChar ) then prepReady = true end
++				end
++			end )
++			if not prepReady and ( clock - ( self._ff7fsLegendPrepAt or clock ) ) < 0.9 then
++				return
++			end
++			-- Step 2: Activate transformation via native AStPlayerState::BeginImitation(id, bCauseSelf)
++			local okCall, okBegin = pcall( ps.BeginImitation, ps, self._ff7fsLegendTarget.id, true )
++			self._ff7fsLegendRetries = ( self._ff7fsLegendRetries or 0 ) + 1
++			pcall( ff7fsLog, string.format( "[LegendTransform] BeginImitation(%d, true) attempt=%d call=%s ret=%s prepReady=%s",
++				self._ff7fsLegendTarget.id, self._ff7fsLegendRetries, tostring( okCall ), tostring( okBegin ), tostring( prepReady ) ) )
++			if okCall and okBegin == true then
++				self._ff7fsLegendNextTick = clock + 0.5
++			elseif self._ff7fsLegendRetries >= 5 then
++				self._ff7fsLegendState = "done"
++			else
++				-- Re-issue PrepareImitation and retry in 1s if Blueprint is still streaming
++				pcall( ps.PrepareImitation, ps, self._ff7fsLegendTarget.id, true )
++				self._ff7fsLegendPrepAt = clock
++				self._ff7fsLegendNextTick = clock + 1.0
++			end
++		end
++	end
++
+ return MyClass

@@ -1,0 +1,90 @@
+--- a/Lobby/Season/SeasonPresenter.lua
++++ b/Lobby/Season/SeasonPresenter.lua
+@@ -927,6 +927,87 @@
+ 
+ 			self._tabPanelViewList[ index ] = panelView
+ 		end
++
++		self:ff7fsAddSeasonSwitchTab()
++	end
++
++	-----------------------------------------------------
++	-- [FF7FS local preservation] season switch tab
++	-- The client has no season selector (the live server decided the season), so an extra
++	-- header tab cycles Season 1 -> 5 (1.0.28 adds the FINAL SEASON). The local server is told through
++	-- PK_LOBBY_PROFILE_AGGREGATE with requested_st_player_id 0, then the pass is reloaded.
++	-----------------------------------------------------
++	MyClass.FF7FS_SEASON_TAB_TAG = 100
++	MyClass.FF7FS_SEASON_COUNT = 5
++	MyClass.FF7FS_TITLE_ART_SEASON_ID = 5
++	MyClass.FF7FS_SEASON_TAB_ARROW_PATH = "Common/Button/Frames/T_ButtonArrowLarge"
++	MyClass.FF7FS_SEASON_TAB_ARROW_SIZE = 64
++	-- every switch rebuilds the whole pass page (dozens of reward banners + the 3D preview); rapid
++	-- clicking piled up loads until the emulator ran out of memory, so switches are rate limited
++	-- (os.time() has 1 s resolution: a gap of 2 means at least 1 s) and followed by a full GC
++	MyClass.FF7FS_SEASON_SWITCH_MIN_GAP_SEC = 2
++	MyClass.FF7FS_SEASON_SWITCH_TIMEOUT_SEC = 5
++
++	function MyClass:ff7fsCurrentSeasonId()
++
++		return self._ff7fsSeasonId or self._lobbyModel:getSeasonId() or self.FF7FS_TITLE_ART_SEASON_ID
++	end
++
++	function MyClass:ff7fsAddSeasonSwitchTab()
++
++		local seasonId = self:ff7fsCurrentSeasonId()
++
++		-- just a big "next" arrow (the season name is already in the header art)
++		local panelView = CommonSeasonMenuButtonPanelView:create( self.FF7FS_SEASON_TAB_TAG )
++		panelView:initialize( self.FF7FS_SEASON_TAB_ARROW_PATH, "", false )
++		panelView:setBrushFromSprite( slua.loadObject( PathUtility.getUIAtlasPath( self.FF7FS_SEASON_TAB_ARROW_PATH ) ),
++			self.FF7FS_SEASON_TAB_ARROW_SIZE, self.FF7FS_SEASON_TAB_ARROW_SIZE, "iconImage" )
++		panelView:addListener( "button", "OnClicked", handler( self, self.ff7fsOnClickedSeasonSwitch ) )
++		self._commonSeasonMenuView:addMenuTabPanel( panelView:getRoot() )
++		self._tabPanelViewList[ self.FF7FS_SEASON_TAB_TAG ] = panelView
++
++		self._commonSeasonMenuView:ff7fsSetSeasonTitleImage( seasonId, self.FF7FS_TITLE_ART_SEASON_ID )
++
++		-- the switched season finished loading: release the previous season's page assets
++		if self._ff7fsSwitchPending then
++
++			self._ff7fsSwitchPending = false
++			collectgarbage( "collect" )
++			KismetSystemLibrary.CollectGarbage()
++		end
++	end
++
++	function MyClass:ff7fsOnClickedSeasonSwitch()
++
++		if WindowManager.getInstance():isRunnning() or LoadingSystem.getInstance():isLoading() then
++
++			return
++		end
++
++		local now = os.time()
++		if self._ff7fsLastSwitchAt and now - self._ff7fsLastSwitchAt < self.FF7FS_SEASON_SWITCH_MIN_GAP_SEC then
++
++			return
++		end
++		-- still waiting for the previous switch to load (given up after a few seconds without response)
++		if self._ff7fsSwitchPending and now - self._ff7fsLastSwitchAt < self.FF7FS_SEASON_SWITCH_TIMEOUT_SEC then
++
++			return
++		end
++		self._ff7fsLastSwitchAt = now
++		self._ff7fsSwitchPending = true
++
++		SoundManager.getInstance():sendEvent( 'SE_OK' )
++
++		local nextSeasonId = self:ff7fsCurrentSeasonId() % self.FF7FS_SEASON_COUNT + 1
++		self._ff7fsSeasonId = nextSeasonId
++
++		self._seasonModel:request( Define.PacketType.PK_LOBBY_PROFILE_AGGREGATE, 0, nextSeasonId )
++		self._seasonModel:request( Define.PacketType.PK_LOBBY_SEASON_LOAD )
++
++		-- home badge follows immediately; the chosen season's intro is treated as already seen
++		self._lobbyModel:setSeasonId( nextSeasonId )
++		LocalStorage.setIntegerForKey( Define.LocalStorageTableName.MAIN, Define.LocalStorageKey.DISPLAYED_SEASON_INFORMATION_ID, nextSeasonId )
+ 	end
+ 
+ 	-----------------------------------------------------

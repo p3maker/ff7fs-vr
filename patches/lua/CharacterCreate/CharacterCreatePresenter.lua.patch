@@ -1,0 +1,11 @@
+--- a/CharacterCreate/CharacterCreatePresenter.lua
++++ b/CharacterCreate/CharacterCreatePresenter.lua
+@@ -275,6 +275,8 @@
+ 
+ 			local mediaFileSource = StMediaPlayerUtility.GetMediaSource_BP( UEDataStore.getWorldContext(), Define.MovieName.LOGIN )
+ 			self._mediaPlayer = StMediaPlayerUtility.CreateMediaPlayerWithFileMediaSource( UEDataStore.getWorldContext(), mediaFileSource, "", nil, false, true, true, FLinearColor( 1, 1, 1, 1 ), 0 )
++			-- [FF7FS local preservation] Fix MediaPlayerWidget_WBP.background untextured ExImage
++			if ff7fsFixMediaPlayerBackdrop then ff7fsFixMediaPlayerBackdrop( self._mediaPlayer ) end
+ 			self._mediaPlayer.OnMediaStatusChanged:Add( handler( self, self.onMediaStatusChanged ) )
+ 
+ 		elseif self._tutorialModel._isTutorialCompleted == false and self._tutorialModel._tutorialNextStep == Define.TutorialStep.PLAYER_NAME then

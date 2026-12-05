@@ -1,0 +1,552 @@
+--- a/Lobby/LobbyView.lua
++++ b/Lobby/LobbyView.lua
+@@ -177,6 +177,8 @@
+ 		self:setVisible( false, false, "tournamentPanel" )
+ 		self:setVisible( false, false, "partyRecruitmentCountPanel" )
+ 		self:setVisible( false, false, "friendScoutRewardPanel" )
++		-- [FF7FS local preservation] Hide Graduation Notice (icon + label) until player reaches SOLDIER rank
++		self:ff7fsSetVisibleSoldierPromotionButton( false )
+ 
+ 		--TODO:DebugFlag Add
+ 		self:addUIRef( "outGameDebugButton" )
+@@ -192,6 +194,12 @@
+ 		self:setVisible( false, false, "emoteRingPanel" )
+ 		self:setVisible( false, false, "problemInformationPanel" )
+ 
++		-- [FF7FS local preservation] temporarily disable right-side Notices button click (hangs menu)
++		pcall( function()
++			local nb = self:getUIRef( "noticeButton" )
++			if nb then nb:SetIsEnabled( false ) end
++		end )
++
+ 		self:clearChildren("bannerBox")
+ 		self:clearChildren("bannerDecoBox")
+ 
+@@ -206,7 +214,527 @@
+ 			self:setVisible( false, false, "pictureButton" )
+ 		end
+ 
++		-- [FF7FS local preservation] Add Lobby background switcher button right of Camera button
++		pcall( self.ff7fsCreateBgChangeButton, self )
++
++		-- [FF7FS local preservation] Add centered "Laya" ON/OFF switch directly below the START button
++		local okLayaUi, errLayaUi = pcall( self.ff7fsCreateLayaToggle, self )
++		if not okLayaUi then
++			ff7fsLog( "[LayaToggle] ERR: " .. tostring( errLayaUi ) )
++		end
++
+ 		self:addToViewport(Define.ZOrderLevel.SCENE_VIEW)
++	end
++
++	-- [FF7FS local preservation] Create a picture-frame button right of pictureModeOnButton,
++	-- aligned on the same bottom-left row and shifting Chat / Team Recruitment right to make room.
++	function MyClass:ff7fsCreateBgChangeButton()
++
++		local camBtn = self:getUIRef( "pictureModeOnButton" )
++		if camBtn == nil then
++			ff7fsLog( "[LobbyBgBtn] pictureModeOnButton not found" )
++			return
++		end
++
++		local parent = camBtn:GetParent()
++		if parent == nil then
++			ff7fsLog( "[LobbyBgBtn] pictureModeOnButton parent nil" )
++			return
++		end
++
++		local emoteBtn = self:getUIRef( "emoteButton" )
++		local slotStr = tostring( camBtn.Slot )
++		local parentStr = tostring( parent )
++		ff7fsLog( "[LobbyBgBtn] parent=" .. parentStr .. " camSlot=" .. slotStr )
++
++		-- [FF7FS local preservation] Replicate the exact 38x38 Emote/Camera box (dark translucent backdrop,
++		-- thin 1px border, and 4 crisp white corner dots) with an enlarged landscape picture-frame icon
++		local spriteBox = slua.loadObject( PathUtility.getUIAtlasPath( "Common/Base/Frames/T_BaseCoverBlack" ) )
++		local whiteTex = slua.loadObject( "/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture" )
++		-- T_IconBackground1 = clean monochrome frame icon matching Emote/Camera; T_IconBackground2 = cyan glow on press
++		local spriteIcon = slua.loadObject( PathUtility.getUIAtlasPath( "Common/Icon/Frames/T_IconBackground1" ) )
++		local spriteIconPressed = slua.loadObject( PathUtility.getUIAtlasPath( "Common/Icon/Frames/T_IconBackground2" ) ) or spriteIcon
++		ff7fsLog( "[LobbyBgBtn] sprites box=" .. tostring( spriteBox ) .. " white=" .. tostring( whiteTex ) .. " icon=" .. tostring( spriteIcon ) )
++
++		local bgBack = ExImage()
++		if spriteBox ~= nil then
++			bgBack:SetBrushFromSprite( spriteBox, 0, 0 )
++			bgBack:SetColorAndOpacity( FLinearColor( 0.08, 0.11, 0.15, 0.72 ) )
++		elseif whiteTex ~= nil then
++			bgBack:SetBrushFromTexture( whiteTex, false )
++			bgBack:SetColorAndOpacity( FLinearColor( 0.04, 0.06, 0.09, 0.75 ) )
++		end
++		bgBack:SetVisibility( ESlateVisibility.HitTestInvisible )
++
++		local bgIcon = ExImage()
++		if spriteIcon ~= nil then
++			bgIcon:SetBrushFromSprite( spriteIcon, 0, 0 )
++		end
++		bgIcon:SetVisibility( ESlateVisibility.HitTestInvisible )
++
++		local bgBtn = ExButton()
++		bgBtn:SetBackgroundColor( FLinearColor( 1.0, 1.0, 1.0, 0.0 ) )
++		bgBtn:SetColorAndOpacity( FLinearColor( 1.0, 1.0, 1.0, 0.0 ) )
++		if spriteIcon ~= nil and spriteIconPressed ~= nil then
++			bgBtn.OnPressed:Add( function()
++				pcall( function() bgIcon:SetBrushFromSprite( spriteIconPressed, 0, 0 ) end )
++			end )
++			bgBtn.OnReleased:Add( function()
++				pcall( function() bgIcon:SetBrushFromSprite( spriteIcon, 0, 0 ) end )
++			end )
++		end
++
++		self._ff7fsBgChangeVisuals = {}
++
++		local addedSlot = nil
++		if string.find( slotStr, "CanvasPanelSlot" ) then
++			local camSlot = camBtn.Slot
++			local a = camSlot:GetAnchors()
++			local al = camSlot:GetAlignment()
++			local pos = camSlot:GetPosition()
++			local size = camSlot:GetSize()
++			local w = ( size and size.X and size.X > 0 ) and size.X or 38
++			local h = ( size and size.Y and size.Y > 0 ) and size.Y or 38
++
++			local step = 55
++			if emoteBtn ~= nil and emoteBtn.Slot ~= nil then
++				local okE, ePos = pcall( function() return emoteBtn.Slot:GetPosition() end )
++				if okE and ePos ~= nil and ( pos.X - ePos.X ) > 10 then
++					step = pos.X - ePos.X
++				end
++			end
++
++			local newX = pos.X + step
++			local newY = pos.Y
++
++			-- Shift Chat bar right by step
++			pcall( function()
++				local count = parent:GetChildrenCount()
++				for i = 0, count - 1 do
++					local child = parent:GetChildAt( i )
++					if child ~= nil and child ~= camBtn and child ~= emoteBtn then
++						local cs = child.Slot
++						if cs ~= nil and string.find( tostring( cs ), "CanvasPanelSlot" ) then
++							local cpos = cs:GetPosition()
++							if cpos.X >= ( pos.X + w - 2 ) then
++								cs:SetPosition( FVector2D( cpos.X + step, cpos.Y ) )
++							end
++						end
++					end
++				end
++			end )
++
++			-- Also shift Team Recruitment wrapper right by step so Chat never overlaps it
++			pcall( function()
++				local prBtn = self:getUIRef( "partyRecruitmentButton" )
++				if prBtn ~= nil then
++					local target = prBtn:GetParent() or prBtn
++					local ts = target.Slot
++					if ts ~= nil and string.find( tostring( ts ), "CanvasPanelSlot" ) then
++						local tp = ts:GetPosition()
++						ts:SetPosition( FVector2D( tp.X + step, tp.Y ) )
++					elseif prBtn.Slot ~= nil and string.find( tostring( prBtn.Slot ), "CanvasPanelSlot" ) then
++						local tp = prBtn.Slot:GetPosition()
++						prBtn.Slot:SetPosition( FVector2D( tp.X + step, tp.Y ) )
++					end
++				end
++			end )
++
++			-- Helper to apply exact copied CanvasPanelSlot placement (fresh FAnchors/FVector2D for slua)
++			local function placeCanvasWidget( widget, wx, wy, ww, wh )
++				local sl = parent:AddChildToCanvas( widget )
++				if sl ~= nil then
++					local anchors = FAnchors()
++					anchors.Minimum = FVector2D( a.Minimum.X, a.Minimum.Y )
++					anchors.Maximum = FVector2D( a.Maximum.X, a.Maximum.Y )
++					sl:SetAnchors( anchors )
++					sl:SetAlignment( FVector2D( al.X, al.Y ) )
++					sl:SetAutoSize( false )
++					sl:SetSize( FVector2D( ww, wh ) )
++					sl:SetPosition( FVector2D( wx, wy ) )
++				end
++				return sl
++			end
++
++			local function addSolidPiece( wx, wy, ww, wh, color )
++				if whiteTex == nil then return end
++				local piece = ExImage()
++				piece:SetBrushFromTexture( whiteTex, false )
++				piece:SetColorAndOpacity( color )
++				piece:SetVisibility( ESlateVisibility.HitTestInvisible )
++				if placeCanvasWidget( piece, wx, wy, ww, wh ) ~= nil then
++					self._ff7fsBgChangeVisuals[ #self._ff7fsBgChangeVisuals + 1 ] = piece
++				end
++			end
++
++			local backSlot = placeCanvasWidget( bgBack, newX, newY, w, h )
++			if backSlot ~= nil then
++				self._ff7fsBgChangeVisuals[ #self._ff7fsBgChangeVisuals + 1 ] = bgBack
++			end
++
++			-- 4 thin borders matching Emote/Camera frame (1 logical unit thick)
++			local borderCol = FLinearColor( 0.85, 0.90, 0.95, 0.36 )
++			local b = 1.0
++			addSolidPiece( newX, newY, w, b, borderCol )             -- top
++			addSolidPiece( newX, newY + h - b, w, b, borderCol )     -- bottom
++			addSolidPiece( newX, newY, b, h, borderCol )             -- left
++			addSolidPiece( newX + w - b, newY, b, h, borderCol )     -- right
++
++			-- 4 crisp white corner dots matching Emote/Camera (measured 3x2 screen px -> 1.8x1.8 logical)
++			local dotCol = FLinearColor( 1.0, 1.0, 1.0, 0.92 )
++			local d = 1.8
++			addSolidPiece( newX, newY, d, d, dotCol )                         -- top-left
++			addSolidPiece( newX + w - d, newY, d, d, dotCol )                 -- top-right
++			addSolidPiece( newX, newY + h - d, d, d, dotCol )                 -- bottom-left
++			addSolidPiece( newX + w - d, newY + h - d, d, d, dotCol )         -- bottom-right
++
++			-- Enlarge landscape icon (T_IconBackground1 has inner transparent padding; 42x42 matches Camera's 42x31 px visual size)
++			local pad = -2
++			local ix = newX + pad * ( 1 - 2 * al.X )
++			local iy = newY + pad * ( 1 - 2 * al.Y )
++			local iconSlot = placeCanvasWidget( bgIcon, ix, iy, w - pad * 2, h - pad * 2 )
++			if iconSlot ~= nil then
++				self._ff7fsBgChangeVisuals[ #self._ff7fsBgChangeVisuals + 1 ] = bgIcon
++			end
++
++			addedSlot = placeCanvasWidget( bgBtn, newX, newY, w, h )
++			ff7fsLog( string.format( "[LobbyBgBtn] Placed SceneryBtn+4CornerFrame at (%.1f,%.1f) size=(%.1f,%.1f)", newX, newY, w, h ) )
++		elseif string.find( slotStr, "HorizontalBoxSlot" ) then
++			addedSlot = parent:AddChildToHorizontalBox( bgBtn )
++			if addedSlot ~= nil then
++				bgBtn:AddChild( bgIcon )
++				local camSlot = camBtn.Slot
++				pcall( function() addedSlot:SetPadding( camSlot.Padding ) end )
++				pcall( function() addedSlot:SetHorizontalAlignment( camSlot.HorizontalAlignment ) end )
++				pcall( function() addedSlot:SetVerticalAlignment( camSlot.VerticalAlignment ) end )
++				pcall( function() addedSlot:SetSize( camSlot.Size ) end )
++				self._uiRef[ "ff7fsBgChangeIcon" ] = bgIcon
++				ff7fsLog( "[LobbyBgBtn] Added to HorizontalBox" )
++			end
++		end
++
++		if addedSlot ~= nil then
++			self._uiRef[ "ff7fsBgChangeButton" ] = bgBtn
++		else
++			ff7fsLog( "[LobbyBgBtn] Failed to attach bgBtn to parent hierarchy" )
++		end
++	end
++
++	-- [FF7FS local preservation] Create centered "Laya" ON/OFF switch directly underneath the START button (matchingButtonSlot)
++	function MyClass:ff7fsCreateLayaToggle()
++
++		local okUs, userSettings = pcall( require, "System/UserSettings" )
++		if okUs and type( userSettings ) == "table" and userSettings.get ~= nil then
++			if userSettings.get( "laya", "show_button", true ) == false then
++				ff7fsLog( "[LayaToggle] Hidden via settings.ini ([Laya] show_button = false)" )
++				return
++			end
++		end
++
++		local startRef = self:getUIRef( "matchingButtonSlot" )
++		if startRef == nil then
++			ff7fsLog( "[LayaToggle] matchingButtonSlot not found" )
++			return
++		end
++
++		-- Walk up until we find a widget hosted in a CanvasPanel (normally matchingButtonSlot itself)
++		local anchorWidget = startRef
++		local parent = nil
++		for _ = 1, 4 do
++			if anchorWidget == nil then break end
++			local sl = anchorWidget.Slot
++			if sl ~= nil and string.find( tostring( sl ), "CanvasPanelSlot" ) then
++				parent = anchorWidget:GetParent()
++				break
++			end
++			anchorWidget = anchorWidget:GetParent()
++		end
++		if parent == nil or anchorWidget == nil or anchorWidget.Slot == nil then
++			ff7fsLog( "[LayaToggle] Could not find CanvasPanel ancestor for matchingButtonSlot" )
++			return
++		end
++
++		local startSlot = anchorWidget.Slot
++		local a = startSlot:GetAnchors()
++		local al = startSlot:GetAlignment()
++		local pos = startSlot:GetPosition()
++		local sz = startSlot:GetSize()
++
++		local w, h = 142.0, 28.0
++		local startLeft = pos.X - sz.X * al.X
++		local startCenterX = startLeft + sz.X * 0.5
++		local startBottom = pos.Y + sz.Y * ( 1.0 - al.Y )
++
++		-- If START is anchored near the very bottom edge, nudge it slightly up so Laya switch sits cleanly below it
++		if a.Minimum.Y >= 0.85 and ( startBottom + 6.0 + h ) > -6.0 then
++			local shiftUp = ( startBottom + 6.0 + h ) + 8.0
++			if shiftUp > 36.0 then shiftUp = 36.0 end
++			startSlot:SetPosition( FVector2D( pos.X, pos.Y - shiftUp ) )
++			startBottom = startBottom - shiftUp
++		end
++
++		local boxX = startCenterX - w * 0.5
++		local boxY = startBottom + 6.0
++
++		local spriteBox = slua.loadObject( PathUtility.getUIAtlasPath( "Common/Base/Frames/T_BaseCoverBlack" ) )
++		local whiteTex = slua.loadObject( "/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture" )
++
++		self._ff7fsLayaToggleVisuals = {}
++		self._ff7fsLayaToggleBorders = {}
++
++		local function placeCanvas( widget, wx, wy, ww, wh )
++			local sl = parent:AddChildToCanvas( widget )
++			if sl ~= nil then
++				local anchors = FAnchors()
++				anchors.Minimum = FVector2D( a.Minimum.X, a.Minimum.Y )
++				anchors.Maximum = FVector2D( a.Maximum.X, a.Maximum.Y )
++				sl:SetAnchors( anchors )
++				sl:SetAlignment( FVector2D( 0.0, 0.0 ) )
++				sl:SetAutoSize( false )
++				sl:SetSize( FVector2D( ww, wh ) )
++				sl:SetPosition( FVector2D( wx, wy ) )
++			end
++			return sl
++		end
++
++		local function addPiece( wx, wy, ww, wh, color, storeList )
++			if whiteTex == nil then return nil, nil end
++			local img = ExImage()
++			img:SetBrushFromTexture( whiteTex, false )
++			img:SetColorAndOpacity( color )
++			img:SetVisibility( ESlateVisibility.HitTestInvisible )
++			local sl = placeCanvas( img, wx, wy, ww, wh )
++			if sl ~= nil then
++				self._ff7fsLayaToggleVisuals[ #self._ff7fsLayaToggleVisuals + 1 ] = img
++				if storeList ~= nil then storeList[ #storeList + 1 ] = img end
++			end
++			return img, sl
++		end
++
++		-- Translucent FF7FS dark backdrop
++		local bgBack = ExImage()
++		if spriteBox ~= nil then
++			bgBack:SetBrushFromSprite( spriteBox, 0, 0 )
++		elseif whiteTex ~= nil then
++			bgBack:SetBrushFromTexture( whiteTex, false )
++		end
++		bgBack:SetColorAndOpacity( FLinearColor( 0.05, 0.08, 0.13, 0.82 ) )
++		bgBack:SetVisibility( ESlateVisibility.HitTestInvisible )
++		if placeCanvas( bgBack, boxX, boxY, w, h ) ~= nil then
++			self._ff7fsLayaToggleVisuals[ #self._ff7fsLayaToggleVisuals + 1 ] = bgBack
++		end
++
++		-- Thin 1px borders (color updates with ON/OFF) + 4 corner white dots
++		local b = 1.0
++		local initBorder = FLinearColor( 0.16, 0.85, 0.78, 0.72 )
++		addPiece( boxX, boxY, w, b, initBorder, self._ff7fsLayaToggleBorders )
++		addPiece( boxX, boxY + h - b, w, b, initBorder, self._ff7fsLayaToggleBorders )
++		addPiece( boxX, boxY, b, h, initBorder, self._ff7fsLayaToggleBorders )
++		addPiece( boxX + w - b, boxY, b, h, initBorder, self._ff7fsLayaToggleBorders )
++
++		local dotCol = FLinearColor( 1.0, 1.0, 1.0, 0.90 )
++		local d = 1.8
++		addPiece( boxX, boxY, d, d, dotCol )
++		addPiece( boxX + w - d, boxY, d, d, dotCol )
++		addPiece( boxX, boxY + h - d, d, d, dotCol )
++		addPiece( boxX + w - d, boxY + h - d, d, d, dotCol )
++
++		-- Label "Laya" + state text "ON"/"OFF"
++		local fontAsset = nil
++		pcall( function()
++			fontAsset = FontHolder.getInstance():getFontData( Define.FontName.DEFAULT_SMALL_WHITE )
++				or FontHolder.getInstance():getFontData( Define.FontName.DEFAULT_MEDIUM_WHITE )
++		end )
++
++		local lbl = ExTextBlock()
++		if fontAsset ~= nil then pcall( lbl.SetFontDataAsset, lbl, fontAsset ) end
++		lbl:SetText( "Laya" )
++		pcall( lbl.SetColorAndOpacity, lbl, FSlateColor( FLinearColor( 0.95, 0.98, 1.0, 1.0 ) ) )
++		lbl:SetVisibility( ESlateVisibility.HitTestInvisible )
++		if placeCanvas( lbl, boxX + 10.0, boxY + 4.0, 52.0, 22.0 ) ~= nil then
++			self._ff7fsLayaToggleVisuals[ #self._ff7fsLayaToggleVisuals + 1 ] = lbl
++		end
++
++		local stateLbl = ExTextBlock()
++		if fontAsset ~= nil then pcall( stateLbl.SetFontDataAsset, stateLbl, fontAsset ) end
++		stateLbl:SetText( "ON" )
++		pcall( stateLbl.SetColorAndOpacity, stateLbl, FSlateColor( FLinearColor( 0.25, 0.96, 0.85, 1.0 ) ) )
++		stateLbl:SetVisibility( ESlateVisibility.HitTestInvisible )
++		if placeCanvas( stateLbl, boxX + 56.0, boxY + 4.0, 34.0, 22.0 ) ~= nil then
++			self._ff7fsLayaToggleVisuals[ #self._ff7fsLayaToggleVisuals + 1 ] = stateLbl
++			self._ff7fsLayaStateText = stateLbl
++		end
++
++		-- Visual sliding switch (track + white knob) on the right side
++		local trackW, trackH = 40.0, 16.0
++		local trackX = boxX + w - trackW - 8.0
++		local trackY = boxY + ( h - trackH ) * 0.5
++		local trackImg, _ = addPiece( trackX, trackY, trackW, trackH, FLinearColor( 0.08, 0.78, 0.65, 0.95 ) )
++		self._ff7fsLayaTrackImg = trackImg
++
++		local knobW, knobH = 14.0, 12.0
++		local knobY = trackY + ( trackH - knobH ) * 0.5
++		local knobImg, knobSlot = addPiece( trackX + trackW - knobW - 2.0, knobY, knobW, knobH, FLinearColor( 1.0, 1.0, 1.0, 0.98 ) )
++		self._ff7fsLayaKnobImg = knobImg
++		self._ff7fsLayaKnobSlot = knobSlot
++		self._ff7fsLayaKnobOffX = trackX + 2.0
++		self._ff7fsLayaKnobOnX = trackX + trackW - knobW - 2.0
++		self._ff7fsLayaKnobY = knobY
++
++		-- Full-size transparent clickable ExButton over the switch
++		local toggleBtn = ExButton()
++		toggleBtn:SetBackgroundColor( FLinearColor( 0.0, 0.0, 0.0, 0.0 ) )
++		toggleBtn:SetColorAndOpacity( FLinearColor( 1.0, 1.0, 1.0, 0.0 ) )
++		local btnSlot = placeCanvas( toggleBtn, boxX, boxY, w, h )
++		if btnSlot ~= nil then
++			self._uiRef[ "ff7fsLayaToggleButton" ] = toggleBtn
++		end
++
++		-- Sync initial visual with saved LayaDirector state (default OFF)
++		local isOn = false
++		local okReq, layaMod = pcall( require, "System/LayaDirector" )
++		if okReq and type( layaMod ) == "table" and layaMod.isEnabled ~= nil then
++			isOn = layaMod.isEnabled()
++		end
++		self:ff7fsUpdateLayaToggleVisual( isOn )
++		if okUs and type( userSettings ) == "table" and userSettings.registerChangeListener ~= nil then
++			userSettings.registerChangeListener( function()
++				local showBtn = userSettings.get( "laya", "show_button", true ) ~= false
++				local vis = showBtn and ESlateVisibility.HitTestInvisible or ESlateVisibility.Collapsed
++				local btnVis = showBtn and ESlateVisibility.Visible or ESlateVisibility.Collapsed
++				if self._ff7fsLayaToggleVisuals ~= nil then
++					for _, wObj in ipairs( self._ff7fsLayaToggleVisuals ) do
++						if wObj ~= nil and slua ~= nil and slua.isValid( wObj ) then
++							pcall( wObj.SetVisibility, wObj, vis )
++						end
++					end
++				end
++				local btn = self._uiRef and self._uiRef[ "ff7fsLayaToggleButton" ]
++				if btn ~= nil and slua ~= nil and slua.isValid( btn ) then
++					pcall( btn.SetVisibility, btn, btnVis )
++				end
++			end )
++		end
++		local msg = string.format( "box=(%.1f,%.1f %.0fx%.0f) start=(%.1f,%.1f %.0fx%.0f) anc=(%.2f,%.2f) al=(%.2f,%.2f) on=%s",
++			boxX, boxY, w, h, pos.X, pos.Y, sz.X, sz.Y, a.Minimum.X, a.Minimum.Y, al.X, al.Y, tostring( isOn ) )
++		ff7fsLog( "[LayaToggle] " .. msg )
++		pcall( function()
++			if ConnectionManager and ConnectionManager.getInstance and ConnectionManager.getInstance().sendDiagLog then
++				ConnectionManager.getInstance():sendDiagLog( "LAYA_TOGGLE_UI", msg )
++			end
++		end )
++	end
++
++	-- [FF7FS local preservation] Update visual ON/OFF state of the Lobby "Laya" switch
++	function MyClass:ff7fsUpdateLayaToggleVisual( isOn )
++
++		local borderCol = isOn and FLinearColor( 0.16, 0.85, 0.78, 0.78 ) or FLinearColor( 0.65, 0.70, 0.76, 0.35 )
++		if self._ff7fsLayaToggleBorders ~= nil then
++			for _, bImg in ipairs( self._ff7fsLayaToggleBorders ) do
++				pcall( bImg.SetColorAndOpacity, bImg, borderCol )
++			end
++		end
++		if self._ff7fsLayaTrackImg ~= nil then
++			local trackCol = isOn and FLinearColor( 0.08, 0.78, 0.65, 0.95 ) or FLinearColor( 0.22, 0.25, 0.30, 0.92 )
++			pcall( self._ff7fsLayaTrackImg.SetColorAndOpacity, self._ff7fsLayaTrackImg, trackCol )
++		end
++		if self._ff7fsLayaKnobSlot ~= nil then
++			local kx = isOn and self._ff7fsLayaKnobOnX or self._ff7fsLayaKnobOffX
++			pcall( self._ff7fsLayaKnobSlot.SetPosition, self._ff7fsLayaKnobSlot, FVector2D( kx, self._ff7fsLayaKnobY ) )
++		end
++		if self._ff7fsLayaStateText ~= nil then
++			pcall( self._ff7fsLayaStateText.SetText, self._ff7fsLayaStateText, isOn and "ON" or "OFF" )
++			local txtCol = FSlateColor( isOn and FLinearColor( 0.25, 0.96, 0.85, 1.0 ) or FLinearColor( 0.65, 0.68, 0.74, 0.90 ) )
++			pcall( self._ff7fsLayaStateText.SetColorAndOpacity, self._ff7fsLayaStateText, txtCol )
++		end
++	end
++
++	-- [FF7FS local preservation] Show/hide Graduation Notice button AND its label wrapper by SOLDIER rank
++	function MyClass:ff7fsSetVisibleSoldierPromotionButton( isVisible )
++
++		self:setVisible( isVisible, isVisible, "soldierPromotionButton" )
++		pcall( function()
++			local btn = self:getUIRef( "soldierPromotionButton" )
++			if btn == nil then return end
++			local parent = btn:GetParent()
++			if parent == nil then return end
++
++			-- Only collapse parent if it is a dedicated wrapper for Graduation Notice (not shared with Record/Settings)
++			local sharedRefs = {
++				self:getUIRef( "fullSeasonResultPanel" ),
++				self:getUIRef( "fullSeasonResultButton" ),
++				self:getUIRef( "optionButton" ),
++				self:getUIRef( "noticeButton" ),
++				self:getUIRef( "noticeButtonPanel" ),
++				self:getUIRef( "friendButton" ),
++				self:getUIRef( "mainPanel" ),
++			}
++			local isShared = false
++			local count = parent:GetChildrenCount()
++			if not self._ff7fsLoggedGradParent then
++				self._ff7fsLoggedGradParent = true
++				local names = {}
++				for i = 0, count - 1 do
++					names[ #names + 1 ] = tostring( parent:GetChildAt( i ) )
++				end
++				ff7fsLog( "[GradNotice] parent=" .. tostring( parent ) .. " count=" .. tostring( count ) .. " children=" .. table.concat( names, ", " ) )
++			end
++			for _, ref in ipairs( sharedRefs ) do
++				if ref ~= nil and ref == parent then
++					isShared = true
++					break
++				end
++			end
++			if not isShared then
++				for i = 0, count - 1 do
++					local ch = parent:GetChildAt( i )
++					for _, ref in ipairs( sharedRefs ) do
++						if ref ~= nil and ch == ref then
++							isShared = true
++							break
++						end
++					end
++					if isShared then break end
++				end
++			end
++
++			if not isShared and count <= 6 then
++				parent:SetVisibility( isVisible and ESlateVisibility.SelfHitTestInvisible or ESlateVisibility.Collapsed )
++			else
++				for i = 0, count - 1 do
++					local ch = parent:GetChildAt( i )
++					if ch ~= nil and ch ~= btn then
++						local s = string.lower( tostring( ch ) )
++						if string.find( s, "soldierpromotion" ) or string.find( s, "promotion" ) then
++							ch:SetVisibility( isVisible and ESlateVisibility.SelfHitTestInvisible or ESlateVisibility.Collapsed )
++						end
++					end
++				end
++			end
++		end )
++	end
++
++	-- [FF7FS local preservation] Show/hide Lobby background switcher button, icon, frame, and backdrop
++	function MyClass:ff7fsSetVisibleBgChangeButton( isVisible )
++
++		if self._ff7fsBgChangeVisuals ~= nil then
++			local vis = isVisible and ESlateVisibility.HitTestInvisible or ESlateVisibility.Collapsed
++			for _, w in ipairs( self._ff7fsBgChangeVisuals ) do
++				pcall( function() w:SetVisibility( vis ) end )
++			end
++		end
++		if self._ff7fsLayaToggleVisuals ~= nil then
++			local vis = isVisible and ESlateVisibility.HitTestInvisible or ESlateVisibility.Collapsed
++			for _, w in ipairs( self._ff7fsLayaToggleVisuals ) do
++				pcall( function() w:SetVisibility( vis ) end )
++			end
++		end
++		if self:isUIRef( "ff7fsLayaToggleButton" ) then
++			self:setVisible( isVisible, isVisible, "ff7fsLayaToggleButton" )
++		end
++		if self._uiRef and self._uiRef[ "ff7fsBgChangeButton" ] ~= nil then
++			self:setVisible( isVisible, isVisible, "ff7fsBgChangeButton" )
++		end
+ 	end
+ 
+ 	-----------------------------------------------------

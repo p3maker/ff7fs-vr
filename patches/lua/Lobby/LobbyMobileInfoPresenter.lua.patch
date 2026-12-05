@@ -1,0 +1,12 @@
+--- a/Lobby/LobbyMobileInfoPresenter.lua
++++ b/Lobby/LobbyMobileInfoPresenter.lua
+@@ -31,7 +31,8 @@
+ 
+ 		self._setMobileInfoTimer = 0
+ 
+-		if GameplayStatics.GetPlatformName() == Define.Platform.SWITCH then
++		-- [FF7FS local preservation] battery / Wi-Fi / signal indicators always hidden (Switch layout)
++		if true then
+ 			self._lobbyView:setVisible( false, false, "batteryIconImage" )
+ 			self._lobbyView:setVisible( false, false, "batteryText" )
+ 			self._lobbyView:setVisible( false, false, "connectionIconImage" )

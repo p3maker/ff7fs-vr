@@ -1,0 +1,23 @@
+--- a/Lobby/Challenge/ChallengeInfoPanelView.lua
++++ b/Lobby/Challenge/ChallengeInfoPanelView.lua
+@@ -128,6 +128,11 @@
+ 
+ 		self:setVisible(false, false, "stepPanel")
+ 		self:setVisible(false, false, "completePanel")
++		-- [FF7FS local preservation] Lift Complete badge above the progress bar so it never overlaps the bar fill
++		local completePanel = self:getUIRef("completePanel")
++		if isValid(completePanel) then
++			completePanel:SetRenderTranslation(FVector2D(0, -20))
++		end
+ 		self:setVisible(false, false, "rewardItemPanel")
+ 		self:setVisible(false, false, "exchangeButton")
+ 		self:setVisible(false, false, "addButton")
+@@ -311,6 +316,8 @@
+ 		end
+ 		self:setPercentByProgressBar(percent, "gauge")
+ 		self:setPlaceholderText("Text_CommonSlash", "gaugeText", currentValue, maxValue)
++		-- [FF7FS local preservation] Hide numeric progress text (e.g. "1/1") when Complete badge is shown so they never overlap
++		self:setVisible(not isCompleted, false, "gaugeText")
+ 		self:setVisible(isCompleted, isCompleted, "completePanel")
+ 	end
+ 

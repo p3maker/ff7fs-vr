@@ -1,0 +1,12 @@
+--- a/Lobby/Garage/Storage/Chocobo/StorageChocoboPresenter.lua
++++ b/Lobby/Garage/Storage/Chocobo/StorageChocoboPresenter.lua
+@@ -123,7 +123,8 @@
+ 			local chocoboInfo = self._storageChocoboModel:getSortedChocoboInfo( listViewIndex + 1 )
+ 			local isPreview = self._storageChocoboModel:isPreviewId( chocoboInfo.id )
+ 			local isPreset = self._storageChocoboModel:IsPresetId( chocoboInfo.id )
+-			panelView:initialize( chocoboInfo.sex, chocoboInfo.name, chocoboInfo.ability1, chocoboInfo.ability2, isPreview, isPreset, chocoboInfo.id )
++			-- [FF7FS local preservation] pass chocobo color for fallback thumbnail when no farm capture PNG exists
++			panelView:initialize( chocoboInfo.sex, chocoboInfo.name, chocoboInfo.ability1, chocoboInfo.ability2, isPreview, isPreset, chocoboInfo.id, chocoboInfo.color )
+ 		end
+ 	end
+ 

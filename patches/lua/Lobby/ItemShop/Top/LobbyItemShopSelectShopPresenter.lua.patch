@@ -1,0 +1,232 @@
+--- a/Lobby/ItemShop/Top/LobbyItemShopSelectShopPresenter.lua
++++ b/Lobby/ItemShop/Top/LobbyItemShopSelectShopPresenter.lua
+@@ -10,6 +10,50 @@
+ 	MyClass.SMALL_SPACE_WIDTH = 10
+ 	MyClass.SMALL_SPACE_HEIGHT = 11
+ 
++	-- [FF7FS local preservation] the local server splits the whole catalog into category pages
++	-- (shop id = FF7FS_SHOP_PAGE_BASE + category * 100 + page, server/lobby.py SHOP_PAGES) because the
++	-- shop screen cannot scroll; they are shown as one tab per category plus previous/next arrows
++	MyClass.FF7FS_SHOP_PAGE_BASE = 900000
++	MyClass.FF7FS_SHOP_CATEGORY_NAMES = { "Outfits", "Accessories", "Weapons", "Vehicles", "Chocobo", "Emotes" }
++	-- the layout centres the tabs + products box, so it jumped with the number of products: its left
++	-- edge is pinned this far left of the screen centre instead, close to the screen's left border
++	-- (units of the box's centred canvas, ~1.42 screen px each on the 2400x1080 display: measured
++	-- with anchor 0.04 -> left edge at 14% of the width, and with -1030 -> 23% off-screen)
++	MyClass.FF7FS_PRODUCT_BOX_X = -660
++
++	-----------------------------------------------------
++	-- [FF7FS local preservation] canvas slot helpers
++	-----------------------------------------------------
++	function MyClass.ff7fsLogSlot( name, widget )
++
++		local ok, info = pcall( function()
++
++			local slot = widget.Slot
++			local a = slot:GetAnchors()
++			local al = slot:GetAlignment()
++			local p = slot:GetPosition()
++			local s = slot:GetSize()
++			return string.format( "%s anchors=(%.3f,%.3f)-(%.3f,%.3f) align=(%.2f,%.2f) pos=(%.1f,%.1f) size=(%.1f,%.1f) auto=%s",
++				name, a.Minimum.X, a.Minimum.Y, a.Maximum.X, a.Maximum.Y, al.X, al.Y, p.X, p.Y, s.X, s.Y, tostring( slot:GetAutoSize() ) )
++		end )
++		ff7fsLog( ok and info or ( name .. " slot: " .. tostring( info ) ) )
++	end
++
++	-- moves a widget horizontally inside its canvas panel, keeping its vertical placement
++	function MyClass.ff7fsPlaceX( widget, anchorX, alignX, posX )
++
++		local slot = widget.Slot
++		local a = slot:GetAnchors()
++		local al = slot:GetAlignment()
++		local p = slot:GetPosition()
++		local anchors = FAnchors()
++		anchors.Minimum = FVector2D( anchorX, a.Minimum.Y )
++		anchors.Maximum = FVector2D( anchorX, a.Maximum.Y )
++		slot:SetAnchors( anchors )
++		slot:SetAlignment( FVector2D( alignX, al.Y ) )
++		slot:SetPosition( FVector2D( posX, p.Y ) )
++	end
++
+ 	-----------------------------------------------------
+ 	-- ctor
+ 	-----------------------------------------------------
+@@ -31,6 +75,7 @@
+ 	function MyClass:dispose()
+ 
+ 		safeRemoveObserver( self, "_lobbyItemShopModel" )
++		Global.FF7FSShopPager = nil
+ 
+ 		for key,value in ipairs( self._itemShopTabViews ) do
+ 
+@@ -131,6 +176,12 @@
+ 			return
+ 		end
+ 
++		-- category pages never close (and have fewer tab views than shop ids)
++		if self._ff7fsPaged then
++
++			return
++		end
++
+ 		for index, shopTabInfo in ipairs( param.itemShopTabInfos ) do
+ 
+ 			local remainTimeText = TimeUtility.getSimpleRemainingTimeTextByTotalSeconds( shopTabInfo.remainTime )
+@@ -158,6 +209,17 @@
+ 	-- createItemShopTab
+ 	-----------------------------------------------------
+ 	function MyClass:createItemShopTab( itemShopTabInfos, selectShopId )
++
++		self._ff7fsPaged = selectShopId ~= nil and selectShopId >= self.FF7FS_SHOP_PAGE_BASE
++		if not self._ff7fsPaged then
++
++			Global.FF7FSShopPager = nil
++		end
++		if self._ff7fsPaged then
++
++			self:ff7fsCreateCategoryTabs( itemShopTabInfos, selectShopId )
++			return
++		end
+ 
+ 		for index, shopTabInfo in ipairs( itemShopTabInfos ) do
+ 
+@@ -177,6 +239,139 @@
+ 	end
+ 
+ 	-----------------------------------------------------
++	-- ff7fsCreateCategoryTabs
++	-----------------------------------------------------
++	function MyClass:ff7fsCreateCategoryTabs( itemShopTabInfos, selectShopId )
++
++		self:ff7fsPinProductBox()
++
++		local categories = {}
++		local pagesByCategory = {}
++		local imageId = nil
++		for _, shopTabInfo in ipairs( itemShopTabInfos ) do
++
++			local category = math.floor( ( shopTabInfo.shopId - self.FF7FS_SHOP_PAGE_BASE ) / 100 )
++			if pagesByCategory[ category ] == nil then
++
++				pagesByCategory[ category ] = {}
++				table.insert( categories, category )
++			end
++			table.insert( pagesByCategory[ category ], shopTabInfo.shopId )
++			imageId = imageId or shopTabInfo.shopImageId
++		end
++
++		local selectedCategory = math.floor( ( selectShopId - self.FF7FS_SHOP_PAGE_BASE ) / 100 )
++		local selectedPages = pagesByCategory[ selectedCategory ] or {}
++		local pageIndex = 1
++		for index, shopId in ipairs( selectedPages ) do
++
++			if shopId == selectShopId then
++
++				pageIndex = index
++			end
++		end
++
++		for _, category in ipairs( categories ) do
++
++			local pages = pagesByCategory[ category ]
++			local isSelect = category == selectedCategory
++			local name = self.FF7FS_SHOP_CATEGORY_NAMES[ category ] or tostring( category )
++			local shopId = pages[ 1 ]
++			if isSelect then
++
++				shopId = selectShopId
++				if #pages > 1 then
++
++					name = name .. "  " .. tostring( pageIndex ) .. "/" .. tostring( #pages )
++				end
++			end
++			self:ff7fsAddShopTab( name, isSelect, shopId, imageId )
++		end
++
++		-- previous/next page of the selected category, turned by ShopMenuWidget's arrows
++		local previousShopId = selectedPages[ pageIndex - 1 ] or selectedPages[ #selectedPages ]
++		local nextShopId = selectedPages[ pageIndex + 1 ] or selectedPages[ 1 ]
++		local model = self._lobbyItemShopModel
++		Global.FF7FSShopPager = {
++			hasPages = #selectedPages > 1,
++			navigate = function( direction )
++
++				if WindowManager.getInstance():isRunnning() or model == nil then
++
++					return
++				end
++				SoundManager.getInstance():sendEvent( 'SE_OK' )
++				model:setSelectShopId( direction < 0 and previousShopId or nextShopId )
++			end,
++		}
++		if Global.FF7FSShopMenuWidget then
++
++			Global.FF7FSShopMenuWidget:ff7fsApplyShopPager()
++		end
++	end
++
++	-----------------------------------------------------
++	-- ff7fsPinProductBox
++	-----------------------------------------------------
++	function MyClass:ff7fsPinProductBox()
++
++		if self._ff7fsProductBoxPinned then
++
++			return
++		end
++		self._ff7fsProductBoxPinned = true
++
++		local root = self._lobbyItemShopView:getUIRef( "rootUMG" )
++		local widget = root and root:FindWidget( "productBox" )
++		-- the first ancestor (from productBox up) that sits in a canvas panel is the centred one
++		for depth = 1, 4 do
++
++			if widget == nil then
++
++				break
++			end
++			self.ff7fsLogSlot( "productBox+" .. tostring( depth - 1 ), widget )
++			local ok = pcall( function() self.ff7fsPlaceX( widget, 0.5, 0.0, self.FF7FS_PRODUCT_BOX_X ) end )
++			if ok then
++
++				ff7fsLog( "product box pinned at depth " .. tostring( depth - 1 ) )
++				return
++			end
++			widget = widget:GetParent()
++		end
++		ff7fsLog( "product box: no canvas slot found" )
++	end
++
++	-----------------------------------------------------
++	-- ff7fsAddShopTab
++	-----------------------------------------------------
++	function MyClass:ff7fsAddShopTab( name, isSelect, shopId, imageId )
++
++		local tabView = self:getOrCreateItemShopTabView()
++		tabView:initialize( name, isSelect, shopId, imageId, "" )
++
++		-- category pages never close: hide the remaining-time row (clock icon + text)
++		for _, uiRef in ipairs( { "unSelectTimeText", "selectTimeText" } ) do
++
++			local text = tabView:getUIRef( uiRef )
++			local row = text and text:GetParent()
++			if row and row:GetChildrenCount() <= 2 then
++
++				row:SetVisibility( ESlateVisibility.Collapsed )
++			elseif text then
++
++				text:SetVisibility( ESlateVisibility.Collapsed )
++			end
++		end
++
++		self._lobbyItemShopView:addChild( tabView:getRoot(), "shopTabBox" )
++		if isSelect then
++
++			tabView:selectTab( true )
++		end
++	end
++
++	-----------------------------------------------------
+ 	-- getOrCreateItemShopTabView
+ 	-----------------------------------------------------
+ 	function MyClass:getOrCreateItemShopTabView()

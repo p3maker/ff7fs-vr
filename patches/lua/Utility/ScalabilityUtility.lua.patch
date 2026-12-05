@@ -1,0 +1,205 @@
+--- a/Utility/ScalabilityUtility.lua
++++ b/Utility/ScalabilityUtility.lua
+@@ -6,11 +6,14 @@
+ Global.ScalabilityUtility = {}
+ local MyModule = Global.ScalabilityUtility
+ 
++	-- [FF7FS local preservation] Keep official reference rates here (BattleCameraSensitivityPresenter divides
++	-- TARGET_FRAME_RATE[HIGH] / getMaxTargetFrameRate() for Right Stick camera speed!), while setTargetFrameRate
++	-- unlocks the engine to 0 (paced smoothly by OpenXR 72 Hz xrWaitFrame).
+ 	MyModule.TARGET_FRAME_RATE = {}
+ 	MyModule.TARGET_FRAME_RATE[ Define.QualityLevel.LOW ]		= 20
+ 	MyModule.TARGET_FRAME_RATE[ Define.QualityLevel.MEDIUM ]	= 25
+ 	MyModule.TARGET_FRAME_RATE[ Define.QualityLevel.HIGH ]		= 30
+-	MyModule.TARGET_FRAME_RATE[ Define.QualityLevel.EPIC ]		= 60
++	MyModule.TARGET_FRAME_RATE[ Define.QualityLevel.EPIC ]		= 72
+ 
+ 	-----------------------------------------------------
+ 	-- setGraphicsQualitiesWithStrageData
+@@ -62,6 +65,17 @@
+ 
+ 		-- BacktraceBPLibrary.AddAttribute( "stand.UserSetGraphicsQuality", graphicsQuality );
+ 		StSystemSettings.SetQualityLevelsFromSingleQualityLevel( graphicsQuality )
++		-- [FF7FS local preservation] Quest 3 VR: never allow scalability presets to re-enable TAA or MotionBlur
++		-- (TAA sub-pixel projection jitter causes severe head-movement tremor in 3D VR and wastes GPU ms).
++		pcall( function()
++			CommonUtility.executeConsoleCommand( "r.DefaultFeature.AntiAliasing 3" )
++			CommonUtility.executeConsoleCommand( "r.PostProcessAAQuality 0" )
++			CommonUtility.executeConsoleCommand( "r.MotionBlurQuality 0" )
++		end )
++		local okUs, userSettings = pcall( require, "System/UserSettings" )
++		if okUs and type( userSettings ) == "table" and userSettings._hasLoaded and userSettings.applyRuntimeSettings ~= nil then
++			userSettings.applyRuntimeSettings()
++		end
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -84,7 +98,25 @@
+ 			targetFrameRate = MyModule.TARGET_FRAME_RATE[ Define.QualityLevel.HIGH ]
+ 		end
+ 
+-		StSystemSettings.SetMaxFPS( targetFrameRate )
++		-- [FF7FS local preservation] Quest 3 VR: unlock UE4 FPS cap by default (or honor [Display] max_fps in settings.ini)
++		local vrMaxFps = 0
++		local okUs, userSettings = pcall( require, "System/UserSettings" )
++		if okUs and type( userSettings ) == "table" and userSettings.isExplicit ~= nil and userSettings.isExplicit( "display", "max_fps" ) then
++			vrMaxFps = math.max( 0, math.min( 120, math.floor( tonumber( userSettings.get( "display", "max_fps", 0 ) ) or 0 ) ) )
++		end
++		StSystemSettings.SetMaxFPS( vrMaxFps )
++		pcall( function()
++			CommonUtility.executeConsoleCommand( "t.MaxFPS " .. tostring( vrMaxFps ) )
++			CommonUtility.executeConsoleCommand( "r.DefaultFeature.AntiAliasing 3" )
++			CommonUtility.executeConsoleCommand( "r.PostProcessAAQuality 0" )
++			CommonUtility.executeConsoleCommand( "r.MotionBlurQuality 0" )
++		end )
++		if okUs and type( userSettings ) == "table" and userSettings._hasLoaded and userSettings.applyRuntimeSettings ~= nil then
++			userSettings.applyRuntimeSettings()
++		end
++
++		-- [FF7FS local preservation] temporary performance tools, see ff7fsInstallPerfTools
++		MyModule.ff7fsInstallPerfTools()
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -100,7 +132,14 @@
+ 	-----------------------------------------------------
+ 	function MyModule.getMaxTargetFrameRate()
+ 
+-		return StSystemSettings.GetMaxFPS()
++		local maxFps = StSystemSettings.GetMaxFPS()
++		-- [FF7FS local preservation] When UE4 MaxFPS is 0 (uncapped 72 Hz VR), return 72 so
++		-- BattleCameraSensitivityPresenter (bias = 30 / maxFps) never divides by zero (NaN)!
++		if maxFps == nil or maxFps <= 0 then
++
++			return 72
++		end
++		return maxFps
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -111,4 +150,125 @@
+ 		return MyModule.TARGET_FRAME_RATE[target]
+ 	end
+ 
++	-----------------------------------------------------
++	-- [FF7FS local preservation] Temporary performance tools (remove once tuning is done)
++	-- Active only while files/ff7fs_fps_meter exists on the device (pushed by the launcher when
++	-- emulador\mods\fps_meter exists):
++	-- * the engine's own "stat fps" overlay is shown;
++	-- * every 5 s the measured frame rate goes to ff7fs_lua.log as "[Perf]";
++	-- * files/ff7fs_cmd.txt is a one-shot console (tools\game_console.py): each line runs as a
++	--   console command, "?name" logs a console variable and "lua <code>" runs Lua; the file is
++	--   then removed;
++	-- * the Lua main loop is timed (os.clock) to tell its share of the game thread.
++	-----------------------------------------------------
++	local FF7FS_FILES_DIR = "/data/data/com.square_enix.android_googleplay.ff7fsww/files/"
++	local FF7FS_PERF_LOG_INTERVAL = 5
++	local FF7FS_CMD_POLL_INTERVAL = 1
++
++	local function ff7fsFileExists( path )
++
++		local file = io.open( path, "r" )
++		if file then
++			file:close()
++			return true
++		end
++		return false
++	end
++
++	local function ff7fsRunCommandFile()
++
++		local path = FF7FS_FILES_DIR .. "ff7fs_cmd.txt"
++		local file = io.open( path, "r" )
++		if not file then return end
++		local content = file:read( "a" ) or ""
++		file:close()
++		if content == "" then return end
++		if not pcall( os.remove, path ) or ff7fsFileExists( path ) then
++			-- os.remove unavailable or denied: empty the file so the commands run only once
++			file = io.open( path, "w" )
++			if file then file:close() end
++		end
++
++		for line in string.gmatch( content, "[^\r\n]+" ) do
++
++			local name = string.match( line, "^%?%s*(%S+)" )
++			local code = string.match( line, "^lua%s+(.+)" )
++			if name then
++				ff7fsLog( "[Perf] " .. name .. " = " .. tostring( CommonUtility.getConsoleVariableFloatValue( name ) ) )
++			elseif code then
++				local chunk, err = load( code )
++				local ok, result = false, err
++				if chunk then ok, result = pcall( chunk ) end
++				ff7fsLog( "[Perf] lua " .. ( ok and "ok " or "error " ) .. tostring( result ) )
++			else
++				CommonUtility.executeConsoleCommand( line )
++				ff7fsLog( "[Perf] exec " .. line )
++			end
++		end
++	end
++
++	local function ff7fsPerfTick( dt )
++
++		local perf = MyModule._ff7fsPerf
++		perf.frames = perf.frames + 1
++		perf.elapsed = perf.elapsed + dt
++		perf.poll = perf.poll + dt
++		if dt > perf.worst then perf.worst = dt end
++
++		if perf.poll >= FF7FS_CMD_POLL_INTERVAL then
++
++			perf.poll = 0
++			if not perf.statShown and UEDataStore.getPlayerController() ~= nil then
++				-- [FF7FS local preservation] On-screen "stat fps" FPS/ms overlay disabled
++				perf.statShown = true
++			end
++			local ok, err = pcall( ff7fsRunCommandFile )
++			if not ok then ff7fsLog( "[Perf] console error: " .. tostring( err ) ) end
++		end
++
++		if perf.elapsed >= FF7FS_PERF_LOG_INTERVAL then
++
++			local scene = "?"
++			pcall( function() scene = SceneManager.getInstance()._currentScene.__cname end )
++			ff7fsLog( string.format( "[Perf] %s fps=%.1f worst=%.1fms lua=%.1fms cap=%s", scene, perf.frames / perf.elapsed,
++				perf.worst * 1000, perf.luaTime * 1000 / perf.frames, tostring( StSystemSettings.GetMaxFPS() ) ) )
++			perf.frames = 0
++			perf.elapsed = 0
++			perf.worst = 0
++			perf.luaTime = 0
++		end
++	end
++
++	function MyModule.ff7fsInstallPerfTools()
++
++		-- [FF7FS local preservation] Always install UserSettings (settings.ini reader + custom FPS HUD + runtime CVars)
++		local okUs, userSettings = pcall( require, "System/UserSettings" )
++		if okUs and type( userSettings ) == "table" and userSettings.install ~= nil then
++			pcall( userSettings.install )
++		end
++
++		if MyModule._ff7fsPerf ~= nil then return end
++		MyModule._ff7fsPerf = false
++		local perfEnabled = ff7fsFileExists( FF7FS_FILES_DIR .. "ff7fs_fps_meter" )
++			or ( okUs and type( userSettings ) == "table" and userSettings.get ~= nil and userSettings.get( "gameplay", "perf_log", false ) == true )
++		if not perfEnabled then return end
++
++		local perf = { frames = 0, elapsed = 0, worst = 0, poll = 0, luaTime = 0, statShown = false }
++		MyModule._ff7fsPerf = perf
++		TickFrameManager.getInstance():registerGlobalTickFunc( Define.TickFramePriority.SCENE, ff7fsPerfTick )
++
++		-- CPU time of the Lua entry points called by the engine every frame
++		for _, entry in ipairs( { "LuaMainLoop", "LuaPollGameDeviceStat" } ) do
++			local original = Global[ entry ]
++			if original ~= nil then
++				Global[ entry ] = function( ... )
++					local start = os.clock()
++					original( ... )
++					perf.luaTime = perf.luaTime + os.clock() - start
++				end
++			end
++		end
++		ff7fsLog( "[Perf] performance tools on" )
++	end
++
+ return MyModule

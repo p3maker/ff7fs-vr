@@ -1,0 +1,92 @@
+--- a/Lobby/Season/BattlePass/BattlePassView.lua
++++ b/Lobby/Season/BattlePass/BattlePassView.lua
+@@ -128,43 +128,49 @@
+ 
+ 	-----------------------------------------------------
+ 	-- updateArrowButtonVisibilityByIndex
++	-- [FF7FS local preservation] Keep rightArrowButton visible until scroll actually reaches the end
++	-- (originally hid as soon as the last item peeked onto the right edge, leaving it cut in half).
+ 	-----------------------------------------------------
+ 	function MyClass:updateArrowButtonVisibilityByIndex( index, maxIndex )
+ 
+-		local currentScrollOffset = self:getScrollOffset( "rewardListView" )
+-		if currentScrollOffset == 0 and index == maxIndex then
+-
+-			self:setVisible(false, false, "leftArrowButton")
+-			self:setVisible(false, false, "rightArrowButton")
+-
++		local currentScrollOffset = self:getScrollOffset( "rewardListView" ) or 0
++		local okRem, remaining = pcall( self.getScrollDistanceRemaining, self, "rewardListView" )
++		if not okRem or type( remaining ) ~= "number" then
++			remaining = nil
++		end
++
++		if ( maxIndex ~= nil and maxIndex <= 7 ) and currentScrollOffset <= 0.05 and ( remaining == nil or remaining <= 0.05 ) then
++
++			self:setVisible( false, false, "leftArrowButton" )
++			self:setVisible( false, false, "rightArrowButton" )
+ 			return
+ 		end
+ 
+-		if currentScrollOffset ~= 0 or index == 1 then
+-
+-			local rightArrowVisible = true
+-			local leftArrowVisible = true
+-
+-			if currentScrollOffset < 1 or index == 1 then
+-
+-				leftArrowVisible = false
+-			elseif index >= maxIndex then
+-
+-				rightArrowVisible = false
+-			end
+-
+-			self:setVisible(leftArrowVisible, leftArrowVisible, "leftArrowButton")
+-			self:setVisible(rightArrowVisible, rightArrowVisible, "rightArrowButton")
+-		end
++		local leftArrowVisible = ( currentScrollOffset > 0.05 )
++		local rightArrowVisible = true
++		if remaining ~= nil then
++			rightArrowVisible = ( remaining > 0.05 )
++		elseif maxIndex ~= nil and index ~= nil and index >= maxIndex then
++			rightArrowVisible = false
++		end
++
++		self:setVisible( leftArrowVisible, leftArrowVisible, "leftArrowButton" )
++		self:setVisible( rightArrowVisible, rightArrowVisible, "rightArrowButton" )
+ 	end
+ 
+ 	-----------------------------------------------------
+ 	-- addScrollOffset
++	-- [FF7FS local preservation] Smooth +/-1 stepping with immediate arrow refresh
+ 	-----------------------------------------------------
+ 	function MyClass:addScrollOffset( value )
+ 
+-		local currentScrollOffset = self:getScrollOffset( "rewardListView" )
+-		local movingOffset = math.ceil( currentScrollOffset + value )
++		local currentScrollOffset = self:getScrollOffset( "rewardListView" ) or 0
++		local movingOffset = 0
++		if value >= 0 then
++			movingOffset = math.floor( currentScrollOffset + 0.05 ) + value
++		else
++			movingOffset = math.ceil( currentScrollOffset - 0.05 ) + value
++		end
+ 
+ 		if movingOffset <= 0 then
+ 
+@@ -172,6 +178,15 @@
+ 		end
+ 
+ 		self:setScrollOffset( movingOffset, "rewardListView" )
++
++		local okEnd, endOffset = pcall( self.getScrollOffsetOfEnd, self, "rewardListView" )
++		local leftArrowVisible = ( movingOffset > 0.05 )
++		local rightArrowVisible = true
++		if okEnd and type( endOffset ) == "number" and endOffset > 0 then
++			rightArrowVisible = ( movingOffset < endOffset - 0.05 )
++		end
++		self:setVisible( leftArrowVisible, leftArrowVisible, "leftArrowButton" )
++		self:setVisible( rightArrowVisible, rightArrowVisible, "rightArrowButton" )
+ 	end
+ 
+ 	-----------------------------------------------------

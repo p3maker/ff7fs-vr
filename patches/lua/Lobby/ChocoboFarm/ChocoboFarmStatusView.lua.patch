@@ -1,0 +1,91 @@
+--- a/Lobby/ChocoboFarm/ChocoboFarmStatusView.lua
++++ b/Lobby/ChocoboFarm/ChocoboFarmStatusView.lua
+@@ -63,6 +63,7 @@
+ 
+ 		self:addUIRef( "actuallyParameterChart" )
+ 		self:addUIRef( "lowerParameterChart" )
++		self:ff7fsFixChartBrushes()
+ 
+ 		self:addUIRef( "attackChangeParameterSlot" )
+ 		self:addUIRef( "hpChangeParameterSlot" )
+@@ -263,6 +264,80 @@
+ 	end
+ 
+ 	-----------------------------------------------------
++	-- ff7fsFixChartBrushes
++	-- [FF7FS local preservation] both radar charts are cooked with ChartBrush.DrawAs = NoDrawType and
++	-- no resource; the native chart (SExRadarChart) draws its polygon with MakeCustomVerts using the
++	-- brush's resource handle, which is invalid for such a brush, so nothing was drawn. Give the
++	-- brush the engine's white texture (the cooked tint stays: yellow chart, beige lower bound).
++	-- FSlateColor fields cannot be read from Lua here, so each step is tried and logged on its own.
++	-----------------------------------------------------
++	function MyClass:ff7fsFixChartBrushes()
++
++		local texture = slua.loadObject( "/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture" )
++		for _, uiRef in ipairs( { "actuallyParameterChart", "lowerParameterChart" } ) do
++
++			local chart = self:getUIRef( uiRef )
++			local steps = {}
++			local function step( name, func )
++
++				local ok, err = pcall( func )
++				steps[ #steps + 1 ] = name .. "=" .. ( ok and "ok" or tostring( err ) )
++				return ok
++			end
++
++			local brush = nil
++			local edited = step( "read", function() brush = chart.ChartBrush end )
++				and step( "drawAs", function() brush.DrawAs = ESlateBrushDrawType.Image end )
++				and step( "resource", function() brush.ResourceObject = texture end )
++				and step( "set", function() chart:SetChartBrush( brush ) end )
++			if not edited then
++
++				-- fallback: a complete brush built natively (white, so the chart color is lost); the
++				-- current-stats chart keeps its cooked 50% alpha so the lower bound shows through
++				step( "fallback", function()
++
++					chart:SetChartBrush( import( "WidgetBlueprintLibrary" ).MakeBrushFromTexture( texture, 0, 0 ) )
++					if uiRef == "actuallyParameterChart" then
++
++						chart:SetRenderOpacity( 0.5 )
++					end
++				end )
++			end
++			ff7fsLog( "radar " .. uiRef .. " brush: " .. table.concat( steps, " " ) )
++		end
++	end
++
++	-----------------------------------------------------
++	-- ff7fsLogChartState
++	-- [FF7FS local preservation] diagnostics for the empty radar chart
++	-----------------------------------------------------
++	function MyClass:ff7fsLogChartState()
++
++		for _, uiRef in ipairs( { "actuallyParameterChart", "lowerParameterChart" } ) do
++
++			local chart = self:getUIRef( uiRef )
++			local fields = {}
++			local function field( name, func )
++
++				local ok, value = pcall( func )
++				fields[ #fields + 1 ] = name .. "=" .. tostring( value )
++			end
++
++			field( "visible", function() return chart:IsVisible() end )
++			field( "opacity", function() return chart.RenderOpacity end )
++			field( "size", function()
++
++				local size = chart:GetCachedGeometry():GetLocalSize()
++				return tostring( size.X ) .. "x" .. tostring( size.Y )
++			end )
++			field( "values", function() return chart.ValueArray:Num() end )
++			field( "drawAs", function() return chart.ChartBrush.DrawAs end )
++			field( "resource", function() return chart.ChartBrush.ResourceObject end )
++			ff7fsLog( "radar " .. uiRef .. " state: " .. table.concat( fields, " " ) )
++		end
++	end
++
++	-----------------------------------------------------
+ 	-- getParameterValueArray
+ 	-----------------------------------------------------
+ 	function MyClass:getParameterValueArray( parameter, upperParameter )

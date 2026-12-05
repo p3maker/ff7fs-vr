@@ -1,0 +1,54 @@
+--- a/Title/TitlePresenter.lua
++++ b/Title/TitlePresenter.lua
+@@ -11,12 +11,16 @@
+ 	-----------------------------------------------------
+ 	function MyClass:ctor( titleView )
+ 
++		-- [FF7FS local preservation] Ensure Title/Menus always stay in 2D Cinema mode (no 6DoF)
++		if ff7fsSetVrBattleMode then ff7fsSetVrBattleMode( false ) end
++
+ 		ConnectionManager.getInstance():addPacketAllListener( self )
+ 
+ 		self._titleView = titleView
+ 
+ 		--MEMO:2023/09/15 23:59:59
+-		if TimeUtility.getCurrentTime():ToUnixTimestamp() > 1694789999 then
++		-- [FF7FS local preservation] the service-end date gate is disabled (local server keeps it running)
++		if false then
+ 
+ 			self._titleView:addListener( "startButton", "OnClicked", handler( self, self.onClickedServiceEnd ) )
+ 			self._titleView:addListener( "newsButton", "OnClicked", handler( self, self.onClickedServiceEnd ) )
+@@ -100,6 +104,23 @@
+ 			self._titleView:setVisible( false, false, "contactSizeBox" )
+ 		end
+ 
++		-- [FF7FS local preservation] Terms/Privacy links and the side menu (Notices, Language, Account,
++		-- Repair Data, Inquiries) only lead to the defunct online services. Each button shares an
++		-- ExCanvasPanel with its caption text, so that panel is collapsed (button + caption).
++		for _, uiRef in ipairs( { "termsButton", "privacyPolicyButton", "newsButton", "langaugeButton",
++			"accountButton", "clientRepairButton", "contactButton" } ) do
++
++			local button = self._titleView:getUIRef( uiRef )
++			local panel = button and button:GetParent()
++			if panel then
++
++				panel:SetVisibility( ESlateVisibility.Collapsed )
++			else
++
++				self._titleView:setVisible( false, false, uiRef )
++			end
++		end
++
+ 		SoundManager.getInstance():resetAllBgmSuspension()
+ 
+ 		self._titleView:playTitleAnimation()
+@@ -205,7 +226,8 @@
+ 			return
+ 		end
+ 
+-		if TimeUtility.getCurrentTime():ToUnixTimestamp() >= 1694789999 then
++		-- [FF7FS local preservation] service-end date gate disabled
++		if false then
+ 
+ 			PopupUtility.showServiceEndNewsPopup()
+ 			return

@@ -1,0 +1,230 @@
+--- a/Battle/Player/BattleSystemActionView.lua
++++ b/Battle/Player/BattleSystemActionView.lua
+@@ -14,7 +14,18 @@
+ 		BaseView.ctor( self )
+ 
+ 		self:addAllLayerTag()
+-		self:removeLayerTag( Define.LayerType.DEPARTURE )
++		-- [FF7FS local preservation] Keep BattleSystemActionView (gear + BOT ON/OFF) available during Departure
++		-- (Helicopter / Skydive) when Laya = ON so the player can toggle Laya helicopter autopilot anytime!
++		local keepDeparture = false
++		pcall( function()
++			local okL, layaMod = pcall( require, "System/LayaDirector" )
++			if okL and type( layaMod ) == "table" and layaMod.isEnabled ~= nil and layaMod.isEnabled() then
++				keepDeparture = true
++			end
++		end )
++		if not keepDeparture then
++			self:removeLayerTag( Define.LayerType.DEPARTURE )
++		end
+ 		self:removeLayerTag( Define.LayerType.LEAVE_BATTLE )
+ 		self:removeLayerTag( Define.LayerType.RESULT )
+ 		self:removeLayerTag( Define.LayerType.RESPAWN_WAITING )
+@@ -31,6 +42,12 @@
+ 	-----------------------------------------------------
+ 	function MyClass:dispose()
+ 
++		pcall( function()
++			if Global.LayaDirector ~= nil and Global.LayaDirector.unregisterBotToggleView ~= nil then
++				Global.LayaDirector.unregisterBotToggleView( self )
++			end
++		end )
++
+ 		BaseView.dispose( self )
+ 	end
+ 
+@@ -44,7 +61,194 @@
+ 		self:addUIRef( "optionButton" )
+ 		self:addUIRef( "optionDebugButton" )
+ 
++		-- [FF7FS local preservation] When Laya = ON, add a quick "BOT ON/OFF" toggle switch right next
++		-- to the Battle Options gear button (shown automatically when pressing Left Menu in VR, or always on HUD in PC)
++		local okBot, errBot = pcall( self.ff7fsCreateHudBotToggle, self )
++		if not okBot then
++			pcall( ff7fsLog, "[BattleHudBotToggle] ERR: " .. tostring( errBot ) )
++		end
++
+ 		self:preserveZOrder( Define.ZOrderLevel.BATTLE_SYSTEM_VIEW )
+ 	end
+ 
++	-- [FF7FS local preservation] Create "BOT ON/OFF" switch next to optionButton (only when Laya = ON)
++	function MyClass:ff7fsCreateHudBotToggle()
++
++		local okReq, layaMod = pcall( require, "System/LayaDirector" )
++		if not okReq or type( layaMod ) ~= "table" or layaMod.isEnabled == nil or not layaMod.isEnabled() then
++			return
++		end
++
++		local optBtn = self:getUIRef( "optionButton" )
++		if optBtn == nil then
++			pcall( ff7fsLog, "[BattleHudBotToggle] optionButton not found" )
++			return
++		end
++
++		local anchorWidget = optBtn
++		local parent = nil
++		for _ = 1, 5 do
++			if anchorWidget == nil then break end
++			local sl = anchorWidget.Slot
++			if sl ~= nil and string.find( tostring( sl ), "CanvasPanelSlot" ) then
++				parent = anchorWidget:GetParent()
++				break
++			end
++			anchorWidget = anchorWidget:GetParent()
++		end
++		if parent == nil or anchorWidget == nil or anchorWidget.Slot == nil then
++			pcall( ff7fsLog, "[BattleHudBotToggle] Could not find CanvasPanel ancestor for optionButton" )
++			return
++		end
++
++		local refSlot = anchorWidget.Slot
++		local a = refSlot:GetAnchors()
++		local al = refSlot:GetAlignment()
++		local pos = refSlot:GetPosition()
++		local sz = refSlot:GetSize()
++
++		local szX = ( sz.X and sz.X >= 12.0 ) and sz.X or 56.0
++		local szY = ( sz.Y and sz.Y >= 12.0 ) and sz.Y or 56.0
++		local w, h = 142.0, 34.0
++		local refLeft = pos.X - szX * al.X
++		local refTop = pos.Y - szY * al.Y
++		local boxX = ( a.Minimum.X < 0.5 and refLeft < 200.0 ) and ( refLeft + szX + 14.0 ) or ( refLeft - w - 14.0 )
++		local boxY = refTop + ( szY - h ) * 0.5
++
++		local spriteBox = slua.loadObject( PathUtility.getUIAtlasPath( "Common/Base/Frames/T_BaseCoverBlack" ) )
++		local whiteTex = slua.loadObject( "/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture" )
++
++		self._ff7fsBotToggleBorders = {}
++
++		local function placeCanvas( widget, wx, wy, ww, wh )
++			local sl = parent:AddChildToCanvas( widget )
++			if sl ~= nil then
++				local anchors = FAnchors()
++				anchors.Minimum = FVector2D( a.Minimum.X, a.Minimum.Y )
++				anchors.Maximum = FVector2D( a.Maximum.X, a.Maximum.Y )
++				sl:SetAnchors( anchors )
++				sl:SetAlignment( FVector2D( 0.0, 0.0 ) )
++				sl:SetAutoSize( false )
++				sl:SetSize( FVector2D( ww, wh ) )
++				sl:SetPosition( FVector2D( wx, wy ) )
++			end
++			return sl
++		end
++
++		local function addPiece( wx, wy, ww, wh, color, storeList )
++			if whiteTex == nil then return nil, nil end
++			local img = ExImage()
++			img:SetBrushFromTexture( whiteTex, false )
++			img:SetColorAndOpacity( color )
++			img:SetVisibility( ESlateVisibility.HitTestInvisible )
++			local sl = placeCanvas( img, wx, wy, ww, wh )
++			if sl ~= nil and storeList ~= nil then
++				storeList[ #storeList + 1 ] = img
++			end
++			return img, sl
++		end
++
++		local bgBack = ExImage()
++		if spriteBox ~= nil then
++			bgBack:SetBrushFromSprite( spriteBox, 0, 0 )
++		elseif whiteTex ~= nil then
++			bgBack:SetBrushFromTexture( whiteTex, false )
++		end
++		bgBack:SetColorAndOpacity( FLinearColor( 0.05, 0.08, 0.13, 0.88 ) )
++		bgBack:SetVisibility( ESlateVisibility.HitTestInvisible )
++		placeCanvas( bgBack, boxX, boxY, w, h )
++
++		local b = 1.0
++		local initBorder = FLinearColor( 0.65, 0.70, 0.76, 0.45 )
++		addPiece( boxX, boxY, w, b, initBorder, self._ff7fsBotToggleBorders )
++		addPiece( boxX, boxY + h - b, w, b, initBorder, self._ff7fsBotToggleBorders )
++		addPiece( boxX, boxY, b, h, initBorder, self._ff7fsBotToggleBorders )
++		addPiece( boxX + w - b, boxY, b, h, initBorder, self._ff7fsBotToggleBorders )
++
++		local dotCol = FLinearColor( 1.0, 1.0, 1.0, 0.90 )
++		local d = 2.0
++		addPiece( boxX, boxY, d, d, dotCol )
++		addPiece( boxX + w - d, boxY, d, d, dotCol )
++		addPiece( boxX, boxY + h - d, d, d, dotCol )
++		addPiece( boxX + w - d, boxY + h - d, d, d, dotCol )
++
++		local fontAsset = nil
++		pcall( function()
++			fontAsset = FontHolder.getInstance():getFontData( Define.FontName.DEFAULT_SMALL_WHITE )
++				or FontHolder.getInstance():getFontData( Define.FontName.DEFAULT_MEDIUM_WHITE )
++		end )
++
++		local lbl = ExTextBlock()
++		if fontAsset ~= nil then pcall( lbl.SetFontDataAsset, lbl, fontAsset ) end
++		lbl:SetText( "BOT" )
++		pcall( lbl.SetColorAndOpacity, lbl, FSlateColor( FLinearColor( 0.95, 0.98, 1.0, 1.0 ) ) )
++		lbl:SetVisibility( ESlateVisibility.HitTestInvisible )
++		placeCanvas( lbl, boxX + 10.0, boxY + 6.0, 44.0, 22.0 )
++
++		local stateLbl = ExTextBlock()
++		if fontAsset ~= nil then pcall( stateLbl.SetFontDataAsset, stateLbl, fontAsset ) end
++		stateLbl:SetText( "OFF" )
++		pcall( stateLbl.SetColorAndOpacity, stateLbl, FSlateColor( FLinearColor( 0.65, 0.68, 0.74, 0.95 ) ) )
++		stateLbl:SetVisibility( ESlateVisibility.HitTestInvisible )
++		placeCanvas( stateLbl, boxX + 52.0, boxY + 6.0, 36.0, 22.0 )
++		self._ff7fsBotStateText = stateLbl
++
++		local trackW, trackH = 40.0, 18.0
++		local trackX = boxX + w - trackW - 8.0
++		local trackY = boxY + ( h - trackH ) * 0.5
++		local trackImg, _ = addPiece( trackX, trackY, trackW, trackH, FLinearColor( 0.22, 0.25, 0.30, 0.92 ) )
++		self._ff7fsBotTrackImg = trackImg
++
++		local knobW, knobH = 14.0, 14.0
++		local knobY = trackY + ( trackH - knobH ) * 0.5
++		local _, knobSlot = addPiece( trackX + 2.0, knobY, knobW, knobH, FLinearColor( 1.0, 1.0, 1.0, 0.98 ) )
++		self._ff7fsBotKnobSlot = knobSlot
++		self._ff7fsBotKnobOffX = trackX + 2.0
++		self._ff7fsBotKnobOnX = trackX + trackW - knobW - 2.0
++		self._ff7fsBotKnobY = knobY
++
++		local toggleBtn = ExButton()
++		toggleBtn:SetBackgroundColor( FLinearColor( 0.0, 0.0, 0.0, 0.0 ) )
++		toggleBtn:SetColorAndOpacity( FLinearColor( 1.0, 1.0, 1.0, 0.0 ) )
++		if placeCanvas( toggleBtn, boxX, boxY, w, h ) ~= nil then
++			self._uiRef[ "ff7fsHudBotToggleButton" ] = toggleBtn
++		end
++
++		local isOn = ( layaMod.isPlayerBotEnabled ~= nil and layaMod.isPlayerBotEnabled() ) or false
++		if layaMod.registerBotToggleView ~= nil then layaMod.registerBotToggleView( self ) end
++		self:ff7fsUpdateBotToggleVisual( isOn )
++		local msg = string.format( "box=(%.1f,%.1f %.0fx%.0f) opt=(%.1f,%.1f %.0fx%.0f) anc=(%.2f,%.2f) al=(%.2f,%.2f) on=%s",
++			boxX, boxY, w, h, pos.X, pos.Y, szX, szY, a.Minimum.X, a.Minimum.Y, al.X, al.Y, tostring( isOn ) )
++		pcall( ff7fsLog, "[BattleHudBotToggle] " .. msg )
++		pcall( function()
++			if ConnectionManager and ConnectionManager.getInstance and ConnectionManager.getInstance().sendDiagLog then
++				ConnectionManager.getInstance():sendDiagLog( "BATTLE_HUD_BOT_TOGGLE_UI", msg )
++			end
++		end )
++	end
++
++	-- [FF7FS local preservation] Update visual ON/OFF state of the Battle HUD "BOT" switch
++	function MyClass:ff7fsUpdateBotToggleVisual( isOn )
++
++		local borderCol = isOn and FLinearColor( 0.16, 0.85, 0.78, 0.85 ) or FLinearColor( 0.65, 0.70, 0.76, 0.40 )
++		if self._ff7fsBotToggleBorders ~= nil then
++			for _, bImg in ipairs( self._ff7fsBotToggleBorders ) do
++				pcall( bImg.SetColorAndOpacity, bImg, borderCol )
++			end
++		end
++		if self._ff7fsBotTrackImg ~= nil then
++			local trackCol = isOn and FLinearColor( 0.08, 0.78, 0.65, 0.95 ) or FLinearColor( 0.22, 0.25, 0.30, 0.92 )
++			pcall( self._ff7fsBotTrackImg.SetColorAndOpacity, self._ff7fsBotTrackImg, trackCol )
++		end
++		if self._ff7fsBotKnobSlot ~= nil then
++			local kx = isOn and self._ff7fsBotKnobOnX or self._ff7fsBotKnobOffX
++			pcall( self._ff7fsBotKnobSlot.SetPosition, self._ff7fsBotKnobSlot, FVector2D( kx, self._ff7fsBotKnobY ) )
++		end
++		if self._ff7fsBotStateText ~= nil then
++			pcall( self._ff7fsBotStateText.SetText, self._ff7fsBotStateText, isOn and "ON" or "OFF" )
++			local txtCol = FSlateColor( isOn and FLinearColor( 0.25, 0.96, 0.85, 1.0 ) or FLinearColor( 0.65, 0.68, 0.74, 0.92 ) )
++			pcall( self._ff7fsBotStateText.SetColorAndOpacity, self._ff7fsBotStateText, txtCol )
++		end
++	end
++
+ return MyClass

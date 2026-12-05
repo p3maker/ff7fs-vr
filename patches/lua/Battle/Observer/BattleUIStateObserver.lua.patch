@@ -1,0 +1,103 @@
+--- a/Battle/Observer/BattleUIStateObserver.lua
++++ b/Battle/Observer/BattleUIStateObserver.lua
+@@ -10,6 +10,9 @@
+ 	MyClass.SIGNAL_MOVE_THRESHOLD = 10
+ 	MyClass.HP_RATE_COEFFICIENT = 100
+ 	MyClass.HP_RATE_MAX = 1
++	-- [FF7FS local preservation] see checkNearSignalTypes
++	MyClass.FF7FS_NEAR_SIGNAL_SCAN_FRAMES = 6
++	MyClass.FF7FS_NEAR_SIGNAL_REFRESH_SCANS = 4
+ 
+ 	-----------------------------------------------------
+ 	-- ctor
+@@ -339,27 +342,76 @@
+ 	-----------------------------------------------------
+ 	function MyClass:checkNearSignalTypes()
+ 
++		-- [FF7FS local preservation] Same result as the original loop with far fewer native calls.
++		-- Offline the client sees every treasure box of the map (259 on Plateside; online only the
++		-- replicated, nearby ones), and calling GetObjectName + GetNearSignalTypesWithCauser for
++		-- each of them every frame cost ~6-9 ms of game thread per frame under ARM translation.
++		-- * The map is scanned when its size changes, otherwise every FF7FS_NEAR_SIGNAL_SCAN_FRAMES
++		--   frames (the presenter only looks at this list every 0.3 s / 1 s); while any entry is
++		--   not a treasure box it is scanned every frame, as before.
++		-- * Object names never change, so each causer's name is fetched once (weak cache).
++		-- * Readers only use the array's presence and size (BattleNearSignalPresenter shows every
++		--   entry as TreasureBox), so treasure boxes whose type is unchanged re-read their array
++		--   round-robin every FF7FS_NEAR_SIGNAL_REFRESH_SCANS scans instead of every frame.
+ 		local nearSignalTypes = self._battleUIState.NearSignalTypes
++		local nearSignalTypeList = self._battlePlayerDataStore._nearSignalTypeList
++		local count = nearSignalTypes:Num()
++		local skipped = ( self._ff7fsNearSignalSkipped or 0 ) + 1
++		if count == self._ff7fsNearSignalCount and not self._ff7fsNearSignalOtherTypes
++			and skipped < self.FF7FS_NEAR_SIGNAL_SCAN_FRAMES then
++
++			self._ff7fsNearSignalSkipped = skipped
++			return
++		end
++		self._ff7fsNearSignalSkipped = 0
++		self._ff7fsNearSignalCount = count
++		local otherTypes = false
++		local cache = self._ff7fsNearSignalCache
++		if cache == nil then
++
++			cache = setmetatable( {}, { __mode = "k" } )
++			self._ff7fsNearSignalCache = cache
++		end
++		local frame = ( self._ff7fsNearSignalFrame or 0 ) + 1
++		self._ff7fsNearSignalFrame = frame
+ 		local tempNearSignalTypeArray = {}
++		local index = 0
+ 
+ 		for causerActor, nearSignalType in pairs( nearSignalTypes ) do
+ 
+ 			if isValid( causerActor ) then
+ 
+-				local uniqueName = KismetSystemLibrary.GetObjectName( causerActor )
+-				local nearSignalTypeArray = self._battleUIState:GetNearSignalTypesWithCauser( causerActor )
+-
+-				if self._battlePlayerDataStore._nearSignalTypeList[ uniqueName ] == nil
+-					or table.nums( self._battlePlayerDataStore._nearSignalTypeList[ uniqueName ].nearSignalTypeArray ) ~= table.nums( nearSignalTypeArray ) then
+-
+-					self._battlePlayerDataStore:updateNearSignalType( uniqueName, causerActor, nearSignalTypeArray )
+-				end
+-
+-				tempNearSignalTypeArray[ uniqueName ] = nearSignalTypeArray
+-			end
+-		end
+-
+-		for key, value in pairs( self._battlePlayerDataStore._nearSignalTypeList ) do
++				index = index + 1
++				local info = cache[ causerActor ]
++				if info == nil then
++
++					info = { uniqueName = KismetSystemLibrary.GetObjectName( causerActor ) }
++					cache[ causerActor ] = info
++				end
++				local uniqueName = info.uniqueName
++				local stored = nearSignalTypeList[ uniqueName ]
++
++				if nearSignalType ~= EStNearSignalUIType.TreasureBox then otherTypes = true end
++				if stored == nil or info.nearSignalType ~= nearSignalType
++					or nearSignalType ~= EStNearSignalUIType.TreasureBox
++					or ( frame + index ) % self.FF7FS_NEAR_SIGNAL_REFRESH_SCANS == 0 then
++
++					info.nearSignalType = nearSignalType
++					local nearSignalTypeArray = self._battleUIState:GetNearSignalTypesWithCauser( causerActor )
++
++					if stored == nil
++						or table.nums( stored.nearSignalTypeArray ) ~= table.nums( nearSignalTypeArray ) then
++
++						self._battlePlayerDataStore:updateNearSignalType( uniqueName, causerActor, nearSignalTypeArray )
++					end
++				end
++
++				tempNearSignalTypeArray[ uniqueName ] = true
++			end
++		end
++		self._ff7fsNearSignalOtherTypes = otherTypes
++
++		for key, value in pairs( nearSignalTypeList ) do
+ 
+ 			if tempNearSignalTypeArray[ key ] == nil then
+ 

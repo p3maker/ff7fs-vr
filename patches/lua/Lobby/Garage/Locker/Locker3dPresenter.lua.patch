@@ -1,0 +1,29 @@
+--- a/Lobby/Garage/Locker/Locker3dPresenter.lua
++++ b/Lobby/Garage/Locker/Locker3dPresenter.lua
+@@ -107,6 +107,8 @@
+ 		self._cameraActor:setActorLocation( self.INIT_CAMERA_POSITION )
+ 		self._cameraActor:setActorRotation( self.INIT_CAMERA_ROTATION )
+ 		self._cameraActor:setFieldOfView( self.INIT_CAMERA_FOV )
++		-- [FF7FS local preservation] 2x closer zoom in 6DoF VR Locker full-body view
++		if ff7fsSetVrZoom then ff7fsSetVrZoom( 280 ) end
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -555,6 +557,17 @@
+ 		local cameraStartPos = self._cameraActor:getActorLocation()
+ 		local cameraEndPos = cameraSetting.pos
+ 
++		-- [FF7FS local preservation] adjust 6DoF VR zoom so close-up head filters don't clip into face
++		if ff7fsSetVrZoom then
++			if currentSkinFilter == EAvatarParts.HeadAttachment
++				or currentSkinFilter == EAvatarParts.FaceAttachment
++				or currentSkinFilter == EAvatarParts.Hair then
++				ff7fsSetVrZoom( 60 )
++			else
++				ff7fsSetVrZoom( 280 )
++			end
++		end
++
+ 		local cameraAnimationTime = 0.3
+ 		local curveDeg = 1
+ 		self._cameraAnimation = EaseInAnimationCurve:create( cameraStartPos, cameraEndPos, cameraAnimationTime, callback, curveDeg )

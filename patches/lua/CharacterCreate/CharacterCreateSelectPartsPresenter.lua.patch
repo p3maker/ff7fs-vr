@@ -1,0 +1,11 @@
+--- a/CharacterCreate/CharacterCreateSelectPartsPresenter.lua
++++ b/CharacterCreate/CharacterCreateSelectPartsPresenter.lua
+@@ -43,6 +43,8 @@
+ 
+ 		self._iconWidgetList = nil
+ 		self._categoryNameList = nil
++		-- [FF7FS local preservation] dispose storageWidget cleanly on exit so re-entry has no stale cursors/widgets
++		safeDispose( self, "_storageWidget" )
+ 		self._storageWidget = nil
+ 
+ 		self._lerpAnimationTable = nil

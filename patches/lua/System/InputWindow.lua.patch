@@ -1,0 +1,19 @@
+--- a/System/InputWindow.lua
++++ b/System/InputWindow.lua
+@@ -138,7 +138,15 @@
+ 			return
+ 		end
+ 
+-		if inputDeviceType == EStInputDeviceType.Touch  or inputDeviceType == EStInputDeviceType.GamePad then
++		-- [FF7FS local preservation] in battle, touch (the emulator mouse) no longer makes the HUD keyboard
++		-- focusable: a clicked button kept the focus and swallowed the PC keyboard's arrow keys
++		if inputDeviceType == EStInputDeviceType.Touch and ff7fsIsBattleScene() then
++
++			for index = 1, #views do
++
++				views[index]:setFocusableAllChildren(false,false)
++			end
++		elseif inputDeviceType == EStInputDeviceType.Touch  or inputDeviceType == EStInputDeviceType.GamePad then
+ 
+ 			for index = 1, #views do
+ 

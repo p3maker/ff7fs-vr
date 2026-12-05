@@ -1,0 +1,85 @@
+--- a/Lobby/Option/OperationSetting/PersonOperationsSettingPresenter.lua
++++ b/Lobby/Option/OperationSetting/PersonOperationsSettingPresenter.lua
+@@ -556,6 +556,82 @@
+ --==============================================================================================
+ 
+ 	-----------------------------------------------------
++	-- [FF7FS local preservation] Apply clean PC & VR default hidden-buttons layout
++	-- on initial load (when no custom layout is saved) and on Reset
++	-----------------------------------------------------
++	function MyClass:ff7fsApplyDefaultHiddenLayout( markDirty )
++
++		local okMod, hudMod = pcall( require, "System/DefaultHudLayout" )
++		if not ( okMod and type( hudMod ) == "table" and hudMod.buildPartsData ~= nil ) then
++
++			return
++		end
++
++		local defaultParts = hudMod.buildPartsData( function( viewName ) return self:getView( viewName ) end )
++		if defaultParts == nil then
++
++			return
++		end
++
++		OperationSettingPresenter.EVENT_load( self, {
++			partsData = defaultParts,
++			categoryType = Define.OperationSettingCategoryType.PERSON_CONTROLL,
++		} )
++
++		if self._operationSettingDataStore ~= nil then
++
++			self._operationSettingDataStore._changedPartsData = hudMod.deepCopyPartsData( defaultParts )
++			if markDirty then
++
++				self._operationSettingDataStore._isDirty = true
++			else
++
++				self._operationSettingDataStore._isDirty = false
++			end
++		end
++	end
++
++	-----------------------------------------------------
++	-- reset
++	-----------------------------------------------------
++	function MyClass:reset( forceDirtyFlagDisable )
++
++		OperationSettingPresenter.reset( self, forceDirtyFlagDisable )
++
++		local markDirty = ( forceDirtyFlagDisable == nil or forceDirtyFlagDisable == false )
++		self:ff7fsApplyDefaultHiddenLayout( markDirty )
++	end
++
++	-----------------------------------------------------
++	-- EVENT_load
++	-----------------------------------------------------
++	function MyClass:EVENT_load( param )
++
++		if param ~= nil and param.categoryType == Define.OperationSettingCategoryType.PERSON_CONTROLL then
++
++			local okMod, hudMod = pcall( require, "System/DefaultHudLayout" )
++			if okMod and type( hudMod ) == "table" and hudMod.isEmptyLayout ~= nil and hudMod.isEmptyLayout( param.partsData ) then
++
++				self:ff7fsApplyDefaultHiddenLayout( false )
++				return
++			end
++		end
++
++		OperationSettingPresenter.EVENT_load( self, param )
++	end
++
++	-----------------------------------------------------
++	-- EVENT_loadFailed
++	-----------------------------------------------------
++	function MyClass:EVENT_loadFailed( categoryType )
++
++		if categoryType == Define.OperationSettingCategoryType.PERSON_CONTROLL then
++
++			self:ff7fsApplyDefaultHiddenLayout( false )
++		end
++	end
++
++	-----------------------------------------------------
+ 	-- EVENT_setOperationSettingPresetIndex
+ 	-----------------------------------------------------
+ 	function MyClass:EVENT_setOperationSettingPresetIndex( index )

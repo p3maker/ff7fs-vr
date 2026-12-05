@@ -1,0 +1,176 @@
+--- a/Lobby/LobbyPresenter.lua
++++ b/Lobby/LobbyPresenter.lua
+@@ -166,6 +166,16 @@
+ 		self._lobbyView:addListener( "soldierPromotionButton", "OnClicked", handler( self, self.onClickedSoldierPromotionButton) )
+ 		self._lobbyView:addListener( "fullSeasonResultButton", "OnClicked", handler( self, self.onClickedFullSeasonResultButton ) )
+ 
++		-- [FF7FS local preservation] Bind Lobby background switcher button
++		if self._lobbyView:isUIRef( "ff7fsBgChangeButton" ) then
++			self._lobbyView:addListener( "ff7fsBgChangeButton", "OnClicked", handler( self, self.onClickedFf7fsBgChangeButton ) )
++		end
++
++		-- [FF7FS local preservation] Bind centered "Laya" ON/OFF switch below START button
++		if self._lobbyView:isUIRef( "ff7fsLayaToggleButton" ) then
++			self._lobbyView:addListener( "ff7fsLayaToggleButton", "OnClicked", handler( self, self.onClickedFf7fsLayaToggle ) )
++		end
++
+ 		if not CommonUtility.isShippingBuild() then
+ 
+ 			self._lobbyView:setVisible( true, true, "outGameDebugButton" )
+@@ -191,6 +201,10 @@
+ 	function MyClass:openLevel()
+ 
+ 		local worldContext = UEDataStore.getWorldContext()
++		-- [FF7FS local preservation] Report exact travel destination for multiplayer diagnostics
++		pcall( function()
++			ConnectionManager.getInstance():sendDiagLog( "OpenLevel", "level=" .. tostring( self._lobbyModel._levelName ) .. " sid=" .. tostring( self._lobbyModel._playerSessionId ) )
++		end )
+ 		StSystemLibrary.SetCachedUniqueNetId( worldContext, self._lobbyModel._playerSessionId )
+ 		CommonUtility.openLevel( self._lobbyModel._levelName, true, nil, true, true )
+ 	end
+@@ -574,12 +588,8 @@
+ 	-----------------------------------------------------
+ 	function MyClass:onNoticeButton()
+ 
+-		if not self:isEnableClickButton() then
+-
+-			return
+-		end
+-
+-		WindowManager.getInstance():open( NoticePage )
++		-- [FF7FS local preservation] temporarily disabled (NoticePage hangs the lobby menu)
++		return
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -1066,6 +1076,8 @@
+ 		self._lobbyModel:setPartPlayerInfo( myPlayerId, self._lobbyModel:createPartyInfo( nil, nil, honorItemId, nil, namePlateType ) )
+ 
+ 		self:showRoomTemporaryCloseMessage()
++		-- [FF7FS local preservation] Sync Graduation Notice button visibility with SOLDIER rank
++		self:ff7fsUpdateSoldierPromotionVisibility()
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -1208,8 +1220,77 @@
+ 			return
+ 		end
+ 
++		-- [FF7FS local preservation] Gate Graduation Notice to SOLDIER rank (rating_id >= 21)
++		if self._lobbyModel == nil or self._lobbyModel.ff7fsIsSoldierRank == nil or not self._lobbyModel:ff7fsIsSoldierRank() then
++			return
++		end
+ 
+ 		WindowManager.getInstance():open( SoldierPromotionEventMessagePage )
++	end
++
++	-- [FF7FS local preservation] Show Graduation Notice button only at SOLDIER rank
++	function MyClass:ff7fsUpdateSoldierPromotionVisibility()
++
++		local isSoldier = self._lobbyModel ~= nil and self._lobbyModel.ff7fsIsSoldierRank ~= nil and self._lobbyModel:ff7fsIsSoldierRank() or false
++		if self._lobbyView ~= nil and self._lobbyView.ff7fsSetVisibleSoldierPromotionButton ~= nil then
++			self._lobbyView:ff7fsSetVisibleSoldierPromotionButton( isSoldier )
++		end
++	end
++
++	-- [FF7FS local preservation] Enabled Lobby backgrounds: Midgar (1), Xmas 2 (13), New Year (3), Easter (5), Summer Beach (8)
++	MyClass.FF7FS_HOME_BG_ORDER = { 1, 13, 3, 5, 8 }
++
++	-- [FF7FS local preservation] Cycle Lobby 3D background instantaneously and persist to player.json
++	function MyClass:onClickedFf7fsBgChangeButton()
++
++		if not self:isEnableClickButton() then
++			return
++		end
++
++		local now = os.clock()
++		if self._ff7fsLastBgSwitchClock ~= nil and ( now - self._ff7fsLastBgSwitchClock ) < 0.60 then
++			return
++		end
++		self._ff7fsLastBgSwitchClock = now
++
++		pcall( function() SoundManager.getInstance():sendEvent( "SE_UI_General_Decision" ) end )
++
++		local curBg = tonumber( self._lobbyModel._homeBgId ) or 1
++		local order = self.FF7FS_HOME_BG_ORDER
++		local nextBg = order[ 1 ]
++		for idx, id in ipairs( order ) do
++			if id == curBg then
++				nextBg = order[ ( idx % #order ) + 1 ]
++				break
++			end
++		end
++		ff7fsLog( string.format( "[LobbyBgBtn] Switching Lobby background %d -> %d", curBg, nextBg ) )
++
++		self._lobbyModel:requestNotWaitForReception( Define.PacketType.PK_LOBBY_PROFILE_AGGREGATE, -999, nextBg )
++		self._lobbyModel:ff7fsSwitchHomeBackground( nextBg )
++	end
++
++	-- [FF7FS local preservation] Toggle between Vanilla game AI (OFF) and Laya Tactical AI (ON)
++	function MyClass:onClickedFf7fsLayaToggle()
++
++		if not self:isEnableClickButton() then
++			return
++		end
++		local now = os.clock()
++		if self._ff7fsLastLayaToggleClock ~= nil and ( now - self._ff7fsLastLayaToggleClock ) < 0.25 then
++			return
++		end
++		self._ff7fsLastLayaToggleClock = now
++
++		pcall( function() SoundManager.getInstance():sendEvent( "SE_UI_General_Decision" ) end )
++
++		local okReq, layaMod = pcall( require, "System/LayaDirector" )
++		if okReq and type( layaMod ) == "table" and layaMod.toggle ~= nil then
++			local newState = layaMod.toggle()
++			if self._lobbyView ~= nil and self._lobbyView.ff7fsUpdateLayaToggleVisual ~= nil then
++				pcall( self._lobbyView.ff7fsUpdateLayaToggleVisual, self._lobbyView, newState )
++			end
++		end
+ 	end
+ 
+ --==============================================================================================
+@@ -1441,6 +1522,9 @@
+ 
+ 			self._userInfoViewList[ slot ]:setUserNameText( param.playerName )
+ 		end
++
++		-- [FF7FS local preservation] Refresh Graduation Notice visibility when player data arrives
++		self:ff7fsUpdateSoldierPromotionVisibility()
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -1468,6 +1552,8 @@
+ 		self._lobbyView:setSeasonRankingInfoPanel( rankIconView:getRoot(), true, rankSoloInfo.rank, rankSoloInfo.point,
+ 													rankSoloInfo.minRankPoint, rankSoloInfo.maxRankPoint, rankSoloInfo.soldierZeroRanking,
+ 													rankSoloInfo.soldierZeroBorderRanking )
++		-- [FF7FS local preservation] Refresh Graduation Notice visibility on solo rank update
++		self:ff7fsUpdateSoldierPromotionVisibility()
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -1479,6 +1565,8 @@
+ 		self._lobbyView:setSeasonRankingInfoPanel( rankIconView:getRoot(), false, rankTeamInfo.rank, rankTeamInfo.point,
+ 													rankTeamInfo.minRankPoint, rankTeamInfo.maxRankPoint, rankTeamInfo.soldierZeroRanking,
+ 													rankTeamInfo.soldierZeroBorderRanking )
++		-- [FF7FS local preservation] Refresh Graduation Notice visibility on team rank update
++		self:ff7fsUpdateSoldierPromotionVisibility()
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -1502,11 +1590,15 @@
+ 			self._lobbyView:playPictureModeOnAnimation()
+ 			self._globalMenuView:playOutAnimation()
+ 			self._globalResourceView:playOutAnimation()
++			-- [FF7FS local preservation] Hide Lobby background switcher in picture mode
++			self._lobbyView:ff7fsSetVisibleBgChangeButton( false )
+ 		else
+ 
+ 			self._lobbyView:playPictureModeOffAnimation()
+ 			self._globalMenuView:playInAnimation()
+ 			self._globalResourceView:playInAnimation()
++			-- [FF7FS local preservation] Restore Lobby background switcher after picture mode
++			self._lobbyView:ff7fsSetVisibleBgChangeButton( true )
+ 		end
+ 	end
+ 

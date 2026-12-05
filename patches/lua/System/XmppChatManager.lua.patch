@@ -1,0 +1,694 @@
+--- a/System/XmppChatManager.lua
++++ b/System/XmppChatManager.lua
+@@ -1,6 +1,9 @@
+ -----------------------------------------------------
+ --
+ -- XmppChatManager
++-- [FF7FS local preservation] Multiplayer HTTP + WebSocket Chat Bridge
++-- Replaces external XMPP TCP (port 5222) with our single-port ff7fs_server.py
++-- (/mp/chat/* + WS notification/mp/chat), preserving 100% of native FF7FS chat UI.
+ --
+ -----------------------------------------------------
+ Global.XmppChatManager = class("XmppChatManager", Observable)
+@@ -28,95 +31,97 @@
+ 
+ 		Observable.ctor( self )
+ 
+-		local gameInstance = GameplayStatics.GetGameInstance( UEDataStore.getWorldContext() )
+-		if not isValid( gameInstance ) then
+-
++		self._isLoginSuccess = false
++		self._currentPresence = ( EUXmppLoginStatus and EUXmppLoginStatus.NotStarted ) or 0
++		self._isLoginProcessing = false
++		self._userId = ""
++		self._password = ""
++		self._activeRooms = {}
++		self._pendingProxies = {}
++	end
++
++	-----------------------------------------------------
++	-- dispose
++	-----------------------------------------------------
++	function MyClass:dispose()
++
++		self._isLoginSuccess = false
++		self._currentPresence = ( EUXmppLoginStatus and EUXmppLoginStatus.NotStarted ) or 0
++		self._isLoginProcessing = false
++		self._activeRooms = {}
++		self._pendingProxies = {}
++
++		self:removeAllObservers()
++	end
++
++	-----------------------------------------------------
++	-- _postChatJson (internal HTTP JSON call with st_session cookie)
++	-----------------------------------------------------
++	function MyClass:_postChatJson( endpoint, payload, onDone )
++
++		local cm = ConnectionManager and ConnectionManager.getInstance() or nil
++		local baseUrl = ( cm ~= nil ) and ( cm._lobbyUrl or cm:getEntryUrl() ) or nil
++		if not baseUrl or baseUrl == "" then
+ 			return
+ 		end
+ 
+-		self._xmppChat = gameInstance:GetXmppChat()
+-		self._isLoginSuccess = false
+-		self._currentPresence = EUXmppLoginStatus.NotStarted
++		local worldContext = UEDataStore.getWorldContext()
++		local playerController = UEDataStore.getPlayerController()
++		local body = rxiJson.encode( payload or {} )
++		local header = nil
++		pcall( function()
++			header = StHttpHeader.Create( EStHeaderContentType.Text or 0 )
++			if header ~= nil and header.AddSessionHttpHeader ~= nil then
++				header:AddSessionHttpHeader( playerController, baseUrl )
++			end
++		end )
++
++		local proxy = StHttpRequestCallbackProxy.PostRequest( worldContext, baseUrl, endpoint, body, header )
++		if proxy == nil then return end
++
++		local token = tostring( proxy )
++		self._pendingProxies[ token ] = proxy
++
++		local function finish( okFlag, resultData )
++			self._pendingProxies[ token ] = nil
++			if onDone == nil then return end
++			if not okFlag or resultData == nil then
++				pcall( onDone, false, nil )
++				return
++			end
++			local okDec, parsed = pcall( function()
++				local rawStr = ( cm ~= nil and cm.byteToString ~= nil ) and cm:byteToString( resultData ) or tostring( resultData )
++				return rxiJson.decode( rawStr )
++			end )
++			pcall( onDone, okDec and ( parsed ~= nil ), parsed )
++		end
++
++		proxy.OnSuccess:Add( handler( self, function( _, responceCode, resultState, resultData )
++			finish( true, resultData )
++		end ) )
++		proxy.OnFailure:Add( handler( self, function( _, responceCode, resultState, resultData )
++			finish( false, nil )
++		end ) )
++		proxy:Activate()
++	end
++
++--==============================================================================================
++-- function
++--==============================================================================================
++
++	-----------------------------------------------------
++	-- login
++	-----------------------------------------------------
++	function MyClass:login( userId, password, serverAddr, domain )
++
++		self._userId = tostring( userId or "" )
++		self._password = tostring( password or "" )
++		self._isLoginSuccess = true
+ 		self._isLoginProcessing = false
+-
+-		self:initializeXmppDelegate()
+-	end
+-
+-	-----------------------------------------------------
+-	-- dispose
+-	-----------------------------------------------------
+-	function MyClass:dispose()
+-
+-		if isValid( self._xmppChat ) then
+-
+-			self:removeXmppDelegate()
+-			self._xmppChat:Logout()
+-		end
+-
+-		self._xmppChat = nil
+-		self._isLoginSuccess = nil
+-		self._currentPresence = nil
+-		self._isLoginProcessing = nil
+-
+-		self:removeAllObservers()
+-	end
+-
+-	-----------------------------------------------------
+-	-- initializeXmppDelegate
+-	-----------------------------------------------------
+-	function MyClass:initializeXmppDelegate()
+-
+-		if isValid( self._xmppChat ) then
+-
+-			self._loginDelegate = self._xmppChat.OnChatLoginComplete:Add( handler( self, self.onXmppLoginComplete ) )
+-			self._logoutDelegate = self._xmppChat.OnChatLogoutComplete:Add( handler( self, self.onXmppLogoutComplete ) )
+-			self._logingChangedDelegate = self._xmppChat.OnChatLogingChanged:Add( handler( self, self.onXmppLogingChanged ) )
+-			self._privateChatReceiveDelegate = self._xmppChat.OnPrivateChatReceiveMessage:Add( handler( self, self.onXmppPrivateChatReceive ) )
+-			self._mucReceiveDelegate = self._xmppChat.OnMUCReceiveMessage:Add( handler( self, self.onXmppMUCReceive ) )
+-			self._getChatLogDelegate = self._xmppChat.OnGetChatLog:Add( handler( self, self.onXmppGetChatLog ) )
+-			self._getFriendListDelegate = self._xmppChat.OnGetFriendList:Add( handler( self, self.onXmppGetFriendList ) )
+-			self._roomCreateCompleteDelegate = self._xmppChat.OnMUCRoomCreateComplete:Add( handler( self, self.onXmppRoomCreateComplete ) )
+-			self._checkUnreadDelegate = self._xmppChat.OnCheckUnread:Add( handler( self, self.onXmppCheckUnread ) )
+-			self._partyLastChatDelegate = self._xmppChat.OnPartyLastChat:Add( handler( self, self.onXmppGetPartyLastChat ) )
+-			self._roomLastChatDelegate = self._xmppChat.OnRoomLastChat:Add( handler( self, self.onXmppGetRoomLastChat ) )
+-		end
+-	end
+-
+-	-----------------------------------------------------
+-	-- removeXmppDelegate
+-	-----------------------------------------------------
+-	function MyClass:removeXmppDelegate()
+-
+-		self._xmppChat.OnChatLoginComplete:Remove( self._loginDelegate )
+-		self._xmppChat.OnChatLogoutComplete:Remove( self._logoutDelegate )
+-		self._xmppChat.OnChatLogingChanged:Remove( self._logingChangedDelegate )
+-		self._xmppChat.OnPrivateChatReceiveMessage:Remove( self._privateChatReceiveDelegate )
+-		self._xmppChat.OnMUCReceiveMessage:Remove( self._mucReceiveDelegate )
+-		self._xmppChat.OnGetChatLog:Remove( self._getChatLogDelegate )
+-		self._xmppChat.OnGetFriendList:Remove( self._getFriendListDelegate )
+-		self._xmppChat.OnMUCRoomCreateComplete:Remove( self._roomCreateCompleteDelegate )
+-		self._xmppChat.OnCheckUnread:Remove( self._checkUnreadDelegate )
+-		self._xmppChat.OnPartyLastChat:Remove( self._partyLastChatDelegate )
+-		self._xmppChat.OnRoomLastChat:Remove( self._roomLastChatDelegate )
+-	end
+-
+---==============================================================================================
+--- function
+---==============================================================================================
+-
+-	-----------------------------------------------------
+-	-- login
+-	-----------------------------------------------------
+-	function MyClass:login( userId, password, serverAddr, domain )
+-
+-		self._isLoginSuccess = false
+-
+-		local userId = userId
+-		local password = password
+-		local serverAddr = serverAddr
+-		local domain = domain
+-
+-		self._xmppChat:Login( userId, password, serverAddr, domain, "" )
++		self._currentPresence = ( EUXmppLoginStatus and EUXmppLoginStatus.LoggedIn ) or 1
++
++		self:sendEvent( "EVENT_onXmppLoginComplete", true, "" )
++		self:sendEvent( "EVENT_onXmppLogingChanged", self._currentPresence )
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -125,8 +130,10 @@
+ 	function MyClass:logout()
+ 
+ 		if self._isLoginSuccess then
+-
+-			self._xmppChat:Logout()
++			self._isLoginSuccess = false
++			self._currentPresence = ( EUXmppLoginStatus and EUXmppLoginStatus.NotStarted ) or 0
++			self._isLoginProcessing = false
++			self:sendEvent( "EVENT_onXmppLogoutComplete", true, "" )
+ 		end
+ 	end
+ 
+@@ -135,10 +142,12 @@
+ 	-----------------------------------------------------
+ 	function MyClass:sendFriendChatMessage( recipientId, domain, message )
+ 
+-		if self._isLoginSuccess then
+-
+-			self._xmppChat:PrivateChat( "", recipientId, domain, message )
+-		end
++		if not self._isLoginSuccess then return end
++		self:_postChatJson( "/mp/chat/send", {
++			type = self.MESSAGE_TYPE_CHAT,
++			to_player_id = tonumber( recipientId ) or 0,
++			message = tostring( message or "" ),
++		} )
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -146,9 +155,9 @@
+ 	-----------------------------------------------------
+ 	function MyClass:joinPartyChatRoom( roomId, userName )
+ 
+-		if self._isLoginSuccess then
+-
+-			self._xmppChat:MucJoin( roomId, userName, "" )
++		if not self._isLoginSuccess then return end
++		if roomId ~= nil then
++			self._activeRooms[ tostring( roomId ) ] = true
+ 		end
+ 	end
+ 
+@@ -157,10 +166,11 @@
+ 	-----------------------------------------------------
+ 	function MyClass:createPartyChatRoom( userId, roomId )
+ 
+-		if self._isLoginSuccess and self._currentPresence == EUXmppLoginStatus.LoggedIn then
+-
+-			self._xmppChat:MucCreate( userId, roomId, false, "" )
+-		end
++		if not self._isLoginSuccess then return end
++		if roomId ~= nil then
++			self._activeRooms[ tostring( roomId ) ] = true
++		end
++		self:sendEvent( "EVENT_onXmppRoomCreateComplete", true )
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -168,10 +178,12 @@
+ 	-----------------------------------------------------
+ 	function MyClass:sendMUCMessage( roomId, message )
+ 
+-		if self._isLoginSuccess then
+-
+-			self._xmppChat:MucChat( roomId, message, "" )
+-		end
++		if not self._isLoginSuccess then return end
++		self:_postChatJson( "/mp/chat/send", {
++			type = self.MESSAGE_TYPE_GROUPCHAT,
++			room_id = tostring( roomId or "" ),
++			message = tostring( message or "" ),
++		} )
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -179,9 +191,8 @@
+ 	-----------------------------------------------------
+ 	function MyClass:exitMUCRoom( roomId )
+ 
+-		if self._isLoginSuccess then
+-
+-			self._xmppChat:MucExit( roomId )
++		if roomId ~= nil then
++			self._activeRooms[ tostring( roomId ) ] = nil
+ 		end
+ 	end
+ 
+@@ -189,22 +200,12 @@
+ 	-- refreshConfig
+ 	-----------------------------------------------------
+ 	function MyClass:refreshConfig( roomId )
+-
+-		if self._isLoginSuccess then
+-
+-			self._xmppChat:MucConfig( "", roomId, false, "" )
+-		end
+ 	end
+ 
+ 	-----------------------------------------------------
+ 	-- presenceStatus
+ 	-----------------------------------------------------
+ 	function MyClass:presenceStatus( status )
+-
+-		if self._isLoginSuccess then
+-
+-			self._xmppChat:Presence( true, status, "" )
+-		end
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -212,10 +213,21 @@
+ 	-----------------------------------------------------
+ 	function MyClass:getPrivateChatLog( id )
+ 
+-		if self._isLoginSuccess then
+-
+-			self._xmppChat:GetPrivateChatLog( id )
+-		end
++		if not self._isLoginSuccess then return end
++		self:_postChatJson( "/mp/chat/log", {
++			type = self.MESSAGE_TYPE_CHAT,
++			peer_id = tonumber( id ) or 0,
++		}, function( ok, resp )
++			if not ok or type( resp ) ~= "table" or type( resp.messages ) ~= "table" then return end
++			for _, m in ipairs( resp.messages ) do
++				self:sendEvent( "EVENT_onXmppGetChatLog", {
++					playerId = tonumber( m.sender_id ) or 0,
++					messageType = self.MESSAGE_TYPE_CHAT,
++					message = tostring( m.body or "" ),
++					timeStamp = tonumber( m.ts ) or 0,
++				} )
++			end
++		end )
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -223,10 +235,21 @@
+ 	-----------------------------------------------------
+ 	function MyClass:getMUCLog( id )
+ 
+-		if self._isLoginSuccess then
+-
+-			self._xmppChat:GetMUCLog( id )
+-		end
++		if not self._isLoginSuccess then return end
++		self:_postChatJson( "/mp/chat/log", {
++			type = self.MESSAGE_TYPE_GROUPCHAT,
++			room_id = tostring( id or "" ),
++		}, function( ok, resp )
++			if not ok or type( resp ) ~= "table" or type( resp.messages ) ~= "table" then return end
++			for _, m in ipairs( resp.messages ) do
++				self:sendEvent( "EVENT_onXmppGetChatLog", {
++					playerId = tonumber( m.sender_id ) or 0,
++					messageType = self.MESSAGE_TYPE_GROUPCHAT,
++					message = tostring( m.body or "" ),
++					timeStamp = tonumber( m.ts ) or 0,
++				} )
++			end
++		end )
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -234,10 +257,31 @@
+ 	-----------------------------------------------------
+ 	function MyClass:getUserList()
+ 
+-		if self._isLoginSuccess then
+-
+-			self._xmppChat:GetUserList()
+-		end
++		if not self._isLoginSuccess then return end
++		self:_postChatJson( "/mp/chat/threads", {}, function( ok, resp )
++			local unreadPlayerInfoTable = {}
++			local readPlayerInfoTable = {}
++			if ok and type( resp ) == "table" and type( resp.threads ) == "table" then
++				for _, t in ipairs( resp.threads ) do
++					local pid = tonumber( t.player_id )
++					if pid ~= nil then
++						local entry = {
++							timeStamp = tonumber( t.ts ) or 0,
++							isUnread = ( t.is_unread == true ),
++						}
++						if entry.isUnread then
++							unreadPlayerInfoTable[ pid ] = entry
++						else
++							readPlayerInfoTable[ pid ] = entry
++						end
++					end
++				end
++			end
++			self:sendEvent( "EVENT_onXmppGetFriendList", {
++				unreadPlayerInfoTable = unreadPlayerInfoTable,
++				readPlayerInfoTable = readPlayerInfoTable,
++			} )
++		end )
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -245,10 +289,11 @@
+ 	-----------------------------------------------------
+ 	function MyClass:checkReadChat( id, isPrivateChat )
+ 
+-		if self._isLoginSuccess then
+-
+-			self._xmppChat:CheckReadChat( id, isPrivateChat )
+-		end
++		if not self._isLoginSuccess then return end
++		self:_postChatJson( "/mp/chat/read", {
++			id = tostring( id or "" ),
++			is_private = ( isPrivateChat == true ),
++		} )
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -256,222 +301,87 @@
+ 	-----------------------------------------------------
+ 	function MyClass:checkLastChat()
+ 
+-		if self._isLoginSuccess then
+-
+-			self._xmppChat:CheckUnread()
+-		end
+-	end
+-
+---==============================================================================================
+--- listener
+---==============================================================================================
+-
+-	-----------------------------------------------------
+-	-- onXmppLoginComplete
+-	-----------------------------------------------------
+-	function MyClass:onXmppLoginComplete( userJid, wasSuccess, error )
+-
+-		self._isLoginSuccess = wasSuccess
+-		self:sendEvent( "EVENT_onXmppLoginComplete", wasSuccess, error )
+-	end
+-
+-	-----------------------------------------------------
+-	-- onXmppLogoutComplete
+-	-----------------------------------------------------
+-	function MyClass:onXmppLogoutComplete( userJid, wasSuccess, error )
+-
+-		self._isLoginSuccess = false
+-		self._currentPresence = EUXmppLoginStatus.NotStarted
+-		self._isLoginProcessing = false
+-
+-		self:sendEvent( "EVENT_onXmppLogoutComplete", wasSuccess, error )
+-	end
+-
+-	-----------------------------------------------------
+-	-- onXmppLogingChanged
+-	-----------------------------------------------------
+-	function MyClass:onXmppLogingChanged( userJid, status )
+-
+-		self._currentPresence = status
+-		self:sendEvent( "EVENT_onXmppLogingChanged", status )
+-	end
+-
+-	-----------------------------------------------------
+-	-- onXmppPrivateChatReceive
+-	-----------------------------------------------------
+-	function MyClass:onXmppPrivateChatReceive( userJid, message, timeStamp )
+-
+-		local param = {
+-
+-			playerId = self:clippingDomain( userJid, self.MESSAGE_TYPE_CHAT ),
+-			message = message,
+-			timeStamp = timeStamp:ToUnixTimestamp()
+-		}
+-
+-		self:sendEvent( "EVENT_onXmppPrivateChatReceive", param )
+-	end
+-
+-	-----------------------------------------------------
+-	-- onXmppMUCReceive
+-	-----------------------------------------------------
+-	function MyClass:onXmppMUCReceive( roomId, userJid, message, timeStamp )
+-
+-		local param = {
+-
+-			roomId = roomId,
+-			playerId = userJid,
+-			message = message,
+-			timeStamp = timeStamp:ToUnixTimestamp()
+-		}
+-
+-		self:sendEvent( "EVENT_onXmppMUCReceive", param )
+-	end
+-
+-	-----------------------------------------------------
+-	-- onXmppGetChatLog
+-	-----------------------------------------------------
+-	function MyClass:onXmppGetChatLog( fromJid, messageType, messageBody, timeStamp )
+-
+-		local param = {
+-
+-			playerId = self:clippingDomain( fromJid, messageType ),
+-			messageType = messageType,
+-			message = messageBody,
+-			timeStamp = timeStamp:ToUnixTimestamp()
+-		}
+-
+-		self:sendEvent( "EVENT_onXmppGetChatLog", param )
+-	end
+-
+-	-----------------------------------------------------
+-	-- onXmppGetFriendList
+-	-----------------------------------------------------
+-	function MyClass:onXmppGetFriendList( playerInfoArray )
+-
+-		local unreadPlayerInfoTable = {}
+-		local readPlayerInfoTable = {}
+-
+-		for index = 0, playerInfoArray:Num() - 1 do
+-
+-			local playerInfo = playerInfoArray:Get( index )
+-			local playerId = self:clippingDomain( playerInfo.FromJID, self.MESSAGE_TYPE_CHAT )
+-
+-			if playerInfo.bIsUnread then
+-				unreadPlayerInfoTable[ playerId ] = {}
+-				unreadPlayerInfoTable[ playerId ].timeStamp = playerInfo.Timestamp:ToUnixTimestamp()
+-				unreadPlayerInfoTable[ playerId ].isUnread = playerInfo.bIsUnread
+-			else
+-				readPlayerInfoTable[ playerId ] = {}
+-				readPlayerInfoTable[ playerId ].timeStamp = playerInfo.Timestamp:ToUnixTimestamp()
+-				readPlayerInfoTable[ playerId ].isUnread = playerInfo.bIsUnread
+-			end
+-
+-		end
+-
+-		local param = {
+-			unreadPlayerInfoTable = unreadPlayerInfoTable,
+-			readPlayerInfoTable = readPlayerInfoTable,
+-		}
+-		self:sendEvent( "EVENT_onXmppGetFriendList", param )
+-	end
+-
+-	-----------------------------------------------------
+-	-- onXmppRoomCreateComplete
+-	-----------------------------------------------------
+-	function MyClass:onXmppRoomCreateComplete( success )
+-
+-		self:sendEvent( "EVENT_onXmppRoomCreateComplete", success )
+-	end
+-
+-	-----------------------------------------------------
+-	-- onXmppCheckUnread
+-	-----------------------------------------------------
+-	function MyClass:onXmppCheckUnread( isFriendUnread, isPartyUnread, isRoomUnread )
+-
+-		local param = {
+-
+-			isFriendUnread = isFriendUnread,
+-			isPartyUnread = isPartyUnread,
+-			isRoomUnread = isRoomUnread,
+-		}
+-
+-		self:sendEvent( "EVENT_onXmppCheckUnread", param )
+-	end
+-
+-	-----------------------------------------------------
+-	-- onXmppGetPartyLastChat
+-	-----------------------------------------------------
+-	function MyClass:onXmppGetPartyLastChat( fromJid, message, timeStamp )
+-
+-		local param = {
+-
+-			playerId = self:clippingDomain( fromJid, self.MESSAGE_TYPE_GROUPCHAT ),
+-			message = message,
+-			timeStamp = timeStamp:ToUnixTimestamp()
+-		}
+-
+-		self:sendEvent( "EVENT_onXmppGetPartyLastChat", param )
+-	end
+-
+-	-----------------------------------------------------
+-	-- onXmppGetRoomLastChat
+-	-----------------------------------------------------
+-	function MyClass:onXmppGetRoomLastChat( fromJid, message, timeStamp )
+-
+-		local param = {
+-
+-			playerId = self:clippingDomain( fromJid, self.MESSAGE_TYPE_GROUPCHAT ),
+-			message = message,
+-			timeStamp = timeStamp:ToUnixTimestamp()
+-		}
+-
+-		self:sendEvent( "EVENT_onXmppGetRoomLastChat", param )
++		if not self._isLoginSuccess then return end
++		self:_postChatJson( "/mp/chat/unread", {}, function( ok, resp )
++			if not ok or type( resp ) ~= "table" then return end
++			self:sendEvent( "EVENT_onXmppCheckUnread", {
++				isFriendUnread = ( resp.is_friend_unread == true ),
++				isPartyUnread = ( resp.is_party_unread == true ),
++				isRoomUnread = ( resp.is_room_unread == true ),
++			} )
++			if type( resp.party_last ) == "table" then
++				self:sendEvent( "EVENT_onXmppGetPartyLastChat", {
++					playerId = tonumber( resp.party_last.sender_id ) or 0,
++					message = tostring( resp.party_last.body or "" ),
++					timeStamp = tonumber( resp.party_last.ts ) or 0,
++				} )
++			end
++			if type( resp.room_last ) == "table" then
++				self:sendEvent( "EVENT_onXmppGetRoomLastChat", {
++					playerId = tonumber( resp.room_last.sender_id ) or 0,
++					message = tostring( resp.room_last.body or "" ),
++					timeStamp = tonumber( resp.room_last.ts ) or 0,
++				} )
++			end
++		end )
++	end
++
++--==============================================================================================
++-- WebSocket real-time chat push (from ConnectionManager:onSocketDataReceived)
++--==============================================================================================
++
++	function MyClass:onServerChatPush( data )
++
++		if type( data ) ~= "table" then return end
++		local msgType = tostring( data.msg_type or "chat" )
++		local senderId = tonumber( data.sender_id ) or 0
++		local ts = tonumber( data.timestamp ) or os.time()
++		local body = tostring( data.message or "" )
++
++		if msgType == self.MESSAGE_TYPE_CHAT then
++			self:sendEvent( "EVENT_onXmppPrivateChatReceive", {
++				playerId = senderId,
++				message = body,
++				timeStamp = ts,
++			} )
++		else
++			self:sendEvent( "EVENT_onXmppMUCReceive", {
++				roomId = tostring( data.room_id or "" ),
++				playerId = senderId,
++				message = body,
++				timeStamp = ts,
++			} )
++		end
+ 	end
+ 
+ --==============================================================================================
+ -- helper
+ --==============================================================================================
+ 
+-	-----------------------------------------------------
+-	-- clippingDomain
+-	-----------------------------------------------------
+ 	function MyClass:clippingDomain( userJid, messageType )
+ 
+-		local splitText = nil
+-		local playerId = nil
+-
++		if type( userJid ) == "number" then return userJid end
++		local s = tostring( userJid or "" )
+ 		if messageType == self.MESSAGE_TYPE_CHAT then
+-
+-			splitText = string.split( userJid, "@" )
+-			playerId = tonumber( splitText[ 1 ] )
++			local splitText = string.split( s, "@" )
++			return tonumber( splitText[ 1 ] )
+ 		elseif messageType == self.MESSAGE_TYPE_GROUPCHAT then
+-
+-			splitText = string.split( userJid, "/" )
+-			playerId = tonumber( splitText[ 2 ] )
+-		end
+-
+-		return playerId
+-	end
+-
+-	-----------------------------------------------------
+-	-- isLoginSuccess
+-	-----------------------------------------------------
++			local splitText = string.split( s, "/" )
++			return tonumber( splitText[ 2 ] or splitText[ 1 ] )
++		end
++		return tonumber( s )
++	end
++
+ 	function MyClass:isLoginSuccess()
+ 
+ 		return self._isLoginSuccess
+ 	end
+ 
+-	-----------------------------------------------------
+-	-- isLoginProcessing
+-	-----------------------------------------------------
+ 	function MyClass:isLoginProcessing()
+ 
+ 		return self._isLoginProcessing
+ 	end
+ 
+-	-----------------------------------------------------
+-	-- setIsLoginProcessing
+-	-----------------------------------------------------
+ 	function MyClass:setIsLoginProcessing( isLoginProcessing )
+ 
+ 		self._isLoginProcessing = isLoginProcessing

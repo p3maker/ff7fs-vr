@@ -1,0 +1,161 @@
+--- a/Lobby/LobbyLevel.lua
++++ b/Lobby/LobbyLevel.lua
+@@ -37,12 +37,38 @@
+ 
+ 		self._playerTargetNum = 0
+ 		self._unlockItems = unlockItems
++		self._ff7fsCurrentBgId = homeBgId
+ 
+ 		self:setShownCallback( shownCallback )
+ 
+ 		self:loadLevelInstance( PathUtility.getHomeBackgroundLevelPath( homeBgId ), location, rotation, false, true )
+ 	end
+ 
++	-- [FF7FS local preservation] Swap LobbyHome background cleanly with full unload + flush
++	-- so previous level lights, post-process, fog, and target actors never bleed into the next scene.
++	function MyClass:ff7fsReloadBackground( homeBgId, unlockItems )
++
++		if self._rootLevel ~= nil then
++			local oldLevel = self._rootLevel
++			self._rootLevel = nil
++			pcall( function() oldLevel.OnLevelShown:Clear() end )
++			pcall( function() oldLevel.OnLevelHidden:Clear() end )
++			pcall( function() oldLevel.OnLevelLoaded:Clear() end )
++			pcall( function() oldLevel.OnLevelUnloaded:Clear() end )
++			pcall( function() oldLevel:SetShouldBeVisibleBlocking( false ) end )
++			pcall( function() oldLevel:SetShouldBeVisible( false ) end )
++			pcall( function() oldLevel:SetShouldBeLoaded( false ) end )
++			pcall( function() oldLevel:SetIsRequestingUnloadAndRemoval( true ) end )
++			pcall( function() GameplayStatics.FlushLevelStreaming( UEDataStore.getWorldContext() ) end )
++		end
++
++		self._ref = {}
++		self._playerTargetNum = 0
++		self._unlockItems = unlockItems or {}
++		self._ff7fsCurrentBgId = homeBgId
++		self:loadLevelInstance( PathUtility.getHomeBackgroundLevelPath( homeBgId ), FVector( 0, 0, 0 ), FRotator( 0, 0, 0 ), false, true )
++	end
++
+ 	-----------------------------------------------------
+ 	-- onLevelLoaded
+ 	-----------------------------------------------------
+@@ -51,6 +77,50 @@
+ 		BaseLevel.onLevelLoaded( self )
+ 	end
+ 
++	-- [FF7FS local preservation] Collect actors strictly from the current streaming level (never from
++	-- any unloading level), converting TArray safely whether pairs() or StLuaHelper is needed.
++	function MyClass:ff7fsFindActorsWithTag( tag )
++
++		local out = {}
++		local ok, raw = pcall( function()
++			if self._rootLevel ~= nil and LuaUtility.isValid( self._rootLevel ) and self._rootLevel:GetLoadedLevel() ~= nil then
++				return self:findLevelActorsByTag( tag )
++			end
++			return nil
++		end )
++		if ok and raw ~= nil then
++			local okPairs = pcall( function()
++				for _, actor in pairs( raw ) do
++					if actor ~= nil and LuaUtility.isValid( actor ) then
++						out[ #out + 1 ] = actor
++					end
++				end
++			end )
++			if #out == 0 and StLuaHelper ~= nil and StLuaHelper.GetValueByIndex ~= nil then
++				for idx = 0, 15 do
++					local okIdx, actor = pcall( function() return StLuaHelper.GetValueByIndex( raw, idx ) end )
++					if not okIdx or actor == nil or not LuaUtility.isValid( actor ) then
++						break
++					end
++					out[ #out + 1 ] = actor
++				end
++			end
++			if okPairs or #out > 0 then
++				return out
++			end
++		end
++
++		local fallback = GameplayStatics.GetAllActorsWithTag( UEDataStore.getWorldContext(), tag, nil )
++		if fallback ~= nil then
++			for _, actor in pairs( fallback ) do
++				if actor ~= nil and LuaUtility.isValid( actor ) then
++					out[ #out + 1 ] = actor
++				end
++			end
++		end
++		return out
++	end
++
+ 	-----------------------------------------------------
+ 	-- onLevelShown
+ 	-----------------------------------------------------
+@@ -58,22 +128,20 @@
+ 
+ 		self._ref = {}
+ 
+-		local actorArray = {}
+-		actorArray = GameplayStatics.GetAllActorsWithTag( UEDataStore.getWorldContext(), "PLAYER_TARGET", nil )
++		local actorArray = self:ff7fsFindActorsWithTag( "PLAYER_TARGET" )
+ 
+ 		self._playerTargetNum = 0
+ 
+-		for _, actor in pairs( actorArray ) do
++		for _, actor in ipairs( actorArray ) do
+ 
+ 			self:addRef( ActorUtility.getTag( actor, 0 ) , actor )
+ 
+ 			self._playerTargetNum = self._playerTargetNum + 1
+ 		end
+ 
+-		local actorArray = {}
+-		actorArray = GameplayStatics.GetAllActorsWithTag( UEDataStore.getWorldContext(), "UNLOCK_ORNAMENT", nil )
+-
+-		for _, actor in pairs( actorArray ) do
++		actorArray = self:ff7fsFindActorsWithTag( "UNLOCK_ORNAMENT" )
++
++		for _, actor in ipairs( actorArray ) do
+ 
+ 			local tag = ActorUtility.getTag( actor, 1 )
+ 			self:addRef( tag , actor )
+@@ -87,17 +155,33 @@
+ 			self:setActorHidden( false, self.ORNAMENT_OBJECT_NAME .. value )
+ 		end
+ 
+-		actorArray = GameplayStatics.GetAllActorsWithTag( UEDataStore.getWorldContext(), "CAMERA_TARGET", nil )
+-		for _, actor in pairs( actorArray ) do
++		local camCount = 0
++		actorArray = self:ff7fsFindActorsWithTag( "CAMERA_TARGET" )
++		for _, actor in ipairs( actorArray ) do
+ 
+ 			self:addRef( self.CAMERA_TARGET_OBJECT_NAME , actor )
+-		end
+-
+-		actorArray = GameplayStatics.GetAllActorsWithTag( UEDataStore.getWorldContext(), "CHOCOBO_TARGET", nil )
+-		for _, actor in pairs( actorArray ) do
++			camCount = camCount + 1
++		end
++
++		local chocoboCount = 0
++		actorArray = self:ff7fsFindActorsWithTag( "CHOCOBO_TARGET" )
++		for _, actor in ipairs( actorArray ) do
+ 
+ 			self:addRef( ActorUtility.getTag( actor, 0 ) , actor )
+-		end
++			chocoboCount = chocoboCount + 1
++		end
++
++		-- [FF7FS local preservation] Log resolved level targets for per-scene isolation verification
++		pcall( function()
++			local cam = self:getCameraTargetPointData()
++			local p1 = self:getPlayerTargetData( 1 )
++			if cam and p1 then
++				ff7fsLog( string.format( "[LobbyLevel] Shown bg=%s pTargets=%d camTargets=%d chocoboTargets=%d cam=(%.1f,%.1f,%.1f) fov=%.1f p1=(%.1f,%.1f,%.1f)",
++					tostring( self._ff7fsCurrentBgId or "?" ), self._playerTargetNum, camCount, chocoboCount,
++					cam.location.X, cam.location.Y, cam.location.Z, tonumber( cam.fov ) or 0,
++					p1.location.X, p1.location.Y, p1.location.Z ) )
++			end
++		end )
+ 
+ 		BaseLevel.onLevelShown( self )
+ 

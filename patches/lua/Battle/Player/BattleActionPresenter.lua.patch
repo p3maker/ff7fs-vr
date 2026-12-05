@@ -1,0 +1,42 @@
+--- a/Battle/Player/BattleActionPresenter.lua
++++ b/Battle/Player/BattleActionPresenter.lua
+@@ -1864,9 +1864,39 @@
+ 	end
+ 
+ 	-----------------------------------------------------
++	-- ff7fsUseBusterSwordInstant
++	-- [FF7FS local preservation] Buster Sword (settings.ini [Gameplay] buster_sword), user request: touching the
++	-- Mimic button on the GENUINE sword transforms the player at once (BattleSystem:ff7fsBusterSwordInstantImitation),
++	-- like the low-poly Zack / Cloud body skin on landing. Officially the sword ran a progress action and then pushed the
++	-- Mimic materia into the inventory; offline (listen-server host) that progress never starts (see CHANGELOG 2026-12-04).
++	-- Only for swords spawned by the buster_sword feature on this host; anything else keeps the native path.
++	-----------------------------------------------------
++	function MyClass:ff7fsUseBusterSwordInstant( targetOrnament )
++
++		local system = Global.ff7fsBusterSwordSystem
++		if system == nil or system.ff7fsBusterSwordInstantImitation == nil then return false end
++		local ok, handled = pcall( system.ff7fsBusterSwordInstantImitation, system, targetOrnament.rawData )
++		if not ok then
++			ff7fsLog( "[BusterSword] instant imitation failed: " .. tostring( handled ) )
++			return false
++		end
++		if handled and self._battlePlayerDataStore._isSprint then
++
++			InputActionManager.getInstance():sendActionEvent( Define.InputActionType.SPRINT, EInputEvent.IE_Released )
++		end
++		return handled == true
++	end
++
++	-----------------------------------------------------
+ 	-- useOrnament
+ 	-----------------------------------------------------
+ 	function MyClass:useOrnament( targetOrnament )
++
++		-- [FF7FS local preservation] Buster Sword instant Imitation: see ff7fsUseBusterSwordInstant
++		if targetOrnament.ornamentType == EStOrnamentType.Imitation and self:ff7fsUseBusterSwordInstant( targetOrnament ) then
++
++			return
++		end
+ 
+ 		BattleUIStateUtility.setTargetOrnament( targetOrnament.rawData )
+ 		InputActionManager.getInstance():sendActionEvent( Define.InputActionType.ORNAMENT_ACTION, EInputEvent.IE_Pressed )

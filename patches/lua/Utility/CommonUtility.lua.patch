@@ -1,0 +1,17 @@
+--- a/Utility/CommonUtility.lua
++++ b/Utility/CommonUtility.lua
+@@ -693,8 +693,12 @@
+ 
+ 		if CommonUtility.getAppRegion() == EStAppRegion.STAND_N then
+ 
+-			if CommonUtility.getLangaugeId() ~= LangaugeType.EN
+-				and CommonUtility.getLangaugeId() ~= LangaugeType.KO then
++			-- [FF7FS local preservation] Allow official PT (Portugues Brasil) and JA in addition to EN/KO
++			local lid = CommonUtility.getLangaugeId()
++			if lid ~= LangaugeType.EN
++				and lid ~= LangaugeType.PT
++				and lid ~= LangaugeType.JA
++				and lid ~= LangaugeType.KO then
+ 
+ 				return true
+ 			end

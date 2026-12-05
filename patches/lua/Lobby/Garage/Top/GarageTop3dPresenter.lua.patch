@@ -1,0 +1,11 @@
+--- a/Lobby/Garage/Top/GarageTop3dPresenter.lua
++++ b/Lobby/Garage/Top/GarageTop3dPresenter.lua
+@@ -82,6 +82,8 @@
+ 		self._cameraActor:setActorLocation( self.INIT_CAMERA_POSITION)
+ 		self._cameraActor:setActorRotation( self.INIT_CAMERA_ROTATION )
+ 		self._cameraActor:setFieldOfView( self.INIT_CAMERA_FOV )
++		-- [FF7FS local preservation] 2x closer zoom in 6DoF VR Barracks top screen
++		if ff7fsSetVrZoom then ff7fsSetVrZoom( 280 ) end
+ 	end
+ 
+ 	-----------------------------------------------------

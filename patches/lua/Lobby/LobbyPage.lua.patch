@@ -1,0 +1,60 @@
+--- a/Lobby/LobbyPage.lua
++++ b/Lobby/LobbyPage.lua
+@@ -88,6 +88,26 @@
+ 		return false
+ 	end
+ 
++	-- [FF7FS local preservation] Submit pending post-battle match result before PK_LOBBY_LOBBY_LOAD
++	function MyClass:ff7fsSubmitPendingBattleResult()
++		local path = "/data/user/0/com.square_enix.android_googleplay.ff7fsww/files/ff7fs_pending_result.json"
++		local f = io.open( path, "r" )
++		if not f then
++			return
++		end
++		local payload = f:read( "*a" )
++		f:close()
++		pcall( os.remove, path )
++		if type( payload ) ~= "string" or #payload < 2 then
++			return
++		end
++		if ff7fsLog then
++			ff7fsLog( "[BattleResult] submitting pending result to /result/create bytes=" .. tostring( #payload ) )
++		end
++		-- ConnectionManager._sendQueue is FIFO, so /result/create completes before /lobby/load runs.
++		self._lobbyModel:request( Define.PacketType.PK_LOBBY_RESULT_CREATE, payload )
++	end
++
+ 	-----------------------------------------------------
+ 	-- shaderCacheCompileTick
+ 	-----------------------------------------------------
+@@ -100,6 +120,7 @@
+ 			TickFrameManager.getInstance():unRegisterTickFunc( self._shaderCacheCompileTick )
+ 			self._shaderCacheCompileTick = nil
+ 
++			pcall( self.ff7fsSubmitPendingBattleResult, self )
+ 			self._lobbyModel:request( Define.PacketType.PK_LOBBY_LOBBY_LOAD )
+ 		end
+ 	end
+@@ -142,6 +163,7 @@
+ 
+ 		if CommonUtility.numPrecompilesRemaining() <= 0 then
+ 
++			pcall( self.ff7fsSubmitPendingBattleResult, self )
+ 			self._lobbyModel:request( Define.PacketType.PK_LOBBY_LOBBY_LOAD )
+ 			LoadingScreenManager.getInstance():setManualModeProgressRate( 1 )
+ 		else
+@@ -444,6 +466,14 @@
+ 	function MyClass:EVENT_setClosedTutorialMovie( isClosedTUtorialMovie )
+ 
+ 		if isClosedTUtorialMovie then
++
++			-- [FF7FS local preservation] When Opening Movie plays directly after CharacterCreatePage
++			-- (bypassing Tutorial.umap), reload Lobby cleanly so CharacterCreatePage closes and Lobby shows the new avatar.
++			if WindowManager.getInstance():getCurrentWindowName() ~= "LobbyPage" then
++
++				CommonUtility.openLevel( Define.LevelName.LOBBY, nil, nil, true )
++				return
++			end
+ 
+ 			self:executeLoginTask()
+ 			SoundManager.getInstance():sendEvent( self._lobbyModel._lobbyBgmNameKey )

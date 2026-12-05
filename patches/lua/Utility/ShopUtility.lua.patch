@@ -1,0 +1,15 @@
+--- a/Utility/ShopUtility.lua
++++ b/Utility/ShopUtility.lua
+@@ -79,6 +79,12 @@
+ 
+ 		end
+ 
++		-- [FF7FS local preservation] no "Credits Shop" tab: it only sold Shinra Credits for real money
++		if true then
++
++			return param
++		end
++
+ 		local bannerData = {}
+ 		bannerData.category = Define.ShopBannerCategory.PURCHASE
+ 		bannerData.id = 0

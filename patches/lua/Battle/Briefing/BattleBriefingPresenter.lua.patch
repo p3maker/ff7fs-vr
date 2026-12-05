@@ -1,0 +1,116 @@
+--- a/Battle/Briefing/BattleBriefingPresenter.lua
++++ b/Battle/Briefing/BattleBriefingPresenter.lua
+@@ -282,11 +282,24 @@
+ 	-----------------------------------------------------
+ 	function MyClass:onBriefingAnimationFinished()
+ 
++		-- [FF7FS local preservation] Guard against repeated animation-finished triggers spawning unbounded widgets (OOM)
++		if self._ff7fsBriefingAnimDone then
++			ff7fsLog( "[Briefing] blocked duplicate onBriefingAnimationFinished" )
++			return
++		end
++		self._ff7fsBriefingAnimDone = true
++
+ 		local briefingComponent = StBriefingLibrary.GetHelicopterRideBriefingComponent( UEDataStore.getWorldContext() )
+ 		local data = FStHelicopterBriefingInfo()
+ 		data = briefingComponent:GetBriefingInfo( data )
+ 
+-		self._lotteryGroupMaxCount = data.StartPoints:Num()
++		local rawCount = data.StartPoints:Num()
++		if rawCount > 24 then
++			ff7fsLog( "[Briefing] clamped huge StartPoints:Num()=" .. tostring( rawCount ) .. " -> 24" )
++			rawCount = 24
++		end
++		self._lotteryGroupMaxCount = rawCount
++		ff7fsLog( "[Briefing] onBriefingAnimationFinished startPoints=" .. tostring( rawCount ) .. " myIdx=" .. tostring( self._myHeliGroupIndex ) )
+ 
+ 		for key, value in pairs( data.StartPoints ) do
+ 
+@@ -305,6 +318,10 @@
+ 	-----------------------------------------------------
+ 	function MyClass:onFinishedMissionStartAnimation()
+ 
++		-- [FF7FS local preservation] Run mission-start fade only once
++		if self._ff7fsMissionStartDone then return end
++		self._ff7fsMissionStartDone = true
++
+ 		local function endCallback()
+ 
+ 			self._battleDataStore:setMapScale( BattleMapWidget.SCALE_LOWER_LIMIT )
+@@ -371,6 +388,17 @@
+ 	-----------------------------------------------------
+ 	function MyClass:onFinishedStartFade()
+ 
++		-- [FF7FS local preservation] Guard against StartBriefingEvent timeline re-firing (prevents 7 GB UMG widget OOM)
++		if self._ff7fsStartFadeDone then
++			self._ff7fsStartFadeDup = ( self._ff7fsStartFadeDup or 0 ) + 1
++			if self._ff7fsStartFadeDup <= 3 then
++				ff7fsLog( "[Briefing] blocked duplicate StartBriefingEvent #" .. tostring( self._ff7fsStartFadeDup ) )
++			end
++			return
++		end
++		self._ff7fsStartFadeDone = true
++		ff7fsLog( "[Briefing] onFinishedStartFade -> INIT" )
++
+ 		self._battlePlayerDataStore:setBriefingState( Define.BriefingEvent.INIT )
+ 	end
+ 
+@@ -387,8 +415,14 @@
+ 	-----------------------------------------------------
+ 	function MyClass:onFinishedAttentionIn()
+ 
+-		self._heliIcon[ self._myHeliGroupIndex ]:dispose()
+-		self._heliIcon[ self._myHeliGroupIndex ] = nil
++		-- [FF7FS local preservation] Guard against duplicate attentionIn callback
++		if self._ff7fsAttentionDone then return end
++		self._ff7fsAttentionDone = true
++
++		if self._heliIcon[ self._myHeliGroupIndex ] ~= nil then
++			self._heliIcon[ self._myHeliGroupIndex ]:dispose()
++			self._heliIcon[ self._myHeliGroupIndex ] = nil
++		end
+ 
+ 		self._heliIcon[ self._myHeliGroupIndex ] = self:initializeHeliIcon( 'Briefing/BattleBriefingArrow_WBP.BattleBriefingArrow_WBP', self._myHeliGroupIndex, true )
+ 
+@@ -609,6 +643,12 @@
+ 
+ 		if briefingState == Define.BriefingEvent.INIT then
+ 
++			-- [FF7FS local preservation] Create briefing loop views at most once
++			if self._ff7fsLoopViewsCreated then
++				return
++			end
++			self._ff7fsLoopViewsCreated = true
++
+ 			self._sliderView:setVisible( true, false )
+ 			self._sliderView:playAnimation( "Phase1_torio" )
+ 
+@@ -755,11 +795,25 @@
+ 	-----------------------------------------------------
+ 	function MyClass:createHeliIcon()
+ 
++		-- [FF7FS local preservation] Guard against NextFadeArrow timeline firing in an unbounded loop (OOM)
++		if self._endCreateHeliIcon or self._heliIcon == nil then
++			return
++		end
++		self._ff7fsHeliCreateCount = ( self._ff7fsHeliCreateCount or 0 ) + 1
++		if self._ff7fsHeliCreateCount > 24 then
++			if self._ff7fsHeliCreateCount == 25 then
++				ff7fsLog( "[Briefing] blocked excess createHeliIcon (>24)" )
++			end
++			self._endCreateHeliIcon = true
++			return
++		end
++
+ 		if self._lotteryGroupIndex < self._lotteryGroupMaxCount then
+ 
+-			self._heliIcon[ self._lotteryGroupIndex ] = self:initializeHeliIcon( 'Briefing/BattleBriefingLandingPoint_WBP.BattleBriefingLandingPoint_WBP', self._lotteryGroupIndex, false )
+-
+-			self._heliIcon[ self._lotteryGroupIndex ]:playAnimation( "in" )
++			if self._heliIcon[ self._lotteryGroupIndex ] == nil then
++				self._heliIcon[ self._lotteryGroupIndex ] = self:initializeHeliIcon( 'Briefing/BattleBriefingLandingPoint_WBP.BattleBriefingLandingPoint_WBP', self._lotteryGroupIndex, false )
++				self._heliIcon[ self._lotteryGroupIndex ]:playAnimation( "in" )
++			end
+ 		else
+ 
+ 			self._endCreateHeliIcon = true

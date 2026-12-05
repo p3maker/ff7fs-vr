@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "python_embed": {
+    "version": "3.12.8",
+    "url": "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip",
+    "get_pip_url": "https://bootstrap.pypa.io/get-pip.py"
+  },
+  "jdk21": {
+    "version": "21",
+    "url": "https://api.adoptium.net/v3/binary/latest/21/ga/windows/x64/jdk/hotspot/normal/eclipse"
+  },
+  "android_sdk": {
+    "repo_xml": "https://dl.google.com/android/repository/repository2-3.xml",
+    "sysimg_xml": "https://dl.google.com/android/repository/sys-img/google_apis/sys-img2-3.xml",
+    "packages": [
+      {
+        "id": "platform-tools",
+        "xml": "repo_xml",
+        "dest": "platform-tools",
+        "marker": "adb.exe"
+      },
+      {
+        "id": "build-tools;35.0.0",
+        "xml": "repo_xml",
+        "dest": "build-tools/35.0.0",
+        "marker": "zipalign.exe"
+      }
+    ]
+  },
+  "apktool": {
+    "version": "3.0.3",
+    "url": "https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar",
+    "filename": "apktool.jar"
+  },
+  "luac53": {
+    "version": "5.3.6",
+    "url": "https://sourceforge.net/projects/luabinaries/files/5.3.6/Tools%20Executables/lua-5.3.6_Win64_bin.zip/download",
+    "extract_member": "luac53.exe",
+    "optional": true
+  },
+  "oodle": {
+    "version": "2026-06-04-1357",
+    "url": "https://github.com/WorkingRobot/OodleUE/releases/download/2026-06-04-1357/msvc-x64-release.zip",
+    "extract_member": "bin/oodle-data-shared.dll",
+    "filename": "oodle-data-shared.dll"
+  },
+  "android_ndk": {
+    "version": "r27c",
+    "url": "https://dl.google.com/android/repository/android-ndk-r27c-windows.zip",
+    "size": 781511249,
+    "dest": "ndk"
+  },
+  "openxr_loader": {
+    "version": "1.1.65",
+    "license": "Apache-2.0 (Khronos Group)",
+    "url": "https://repo1.maven.org/maven2/org/khronos/openxr/openxr_loader_for_android/1.1.65/openxr_loader_for_android-1.1.65.aar",
+    "sha1": "b81c1049f63302428fbf473d1b310de51c32b969",
+    "dest": "openxr"
+  }
+}

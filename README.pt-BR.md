@@ -1,0 +1,162 @@
+# FF7: The First Soldier — Preservação Offline para Meta Quest 3 (VR)
+
+> **Idioma:** [English](README.md) | Português (Brasil)
+
+[![Licença: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![Plataforma: Meta Quest 3](https://img.shields.io/badge/Platform-Meta%20Quest%203%20(OpenXR)-1c1e20.svg)](#requisitos)
+[![Versão do jogo: 1.0.28](https://img.shields.io/badge/Game%20version-1.0.28%20(UE%204.25)-informational.svg)](#início-rápido-fase-1)
+
+Pipeline de build, módulo VR e servidor local que permitem rodar *Final Fantasy VII: The First Soldier*
+(`com.square_enix.android_googleplay.ff7fsww`, versão **1.0.28**) nativamente no **Meta Quest 3** depois
+do desligamento dos servidores oficiais, em janeiro de 2023. As partidas são exibidas em VR estéreo 6DoF;
+os menus, numa tela 2D. Um servidor local em Python responde às requisições que os servidores oficiais
+atendiam (conta, lobby, loja, resultados das partidas).
+
+> ### Aviso legal
+> - Este projeto **não é afiliado nem endossado pela Square Enix / Ateam** (*not affiliated with or
+>   endorsed by Square Enix / Ateam*).
+> - Este repositório **não contém arquivos, scripts nem chaves do jogo** (*contains no game files, scripts
+>   or keys*). Alterações nos scripts do jogo ficam como diffs (`patches/lua/*.patch`), aplicados no seu
+>   computador sobre a sua própria cópia.
+> - É preciso ter o seu próprio backup da versão **1.0.28** (ver [Início rápido](#início-rápido-fase-1)).
+> - Projeto de preservação sem fins lucrativos, sob a licença [GPL-3.0](LICENSE).
+
+---
+
+## Início rápido (fase 1)
+
+Na fase 1, o jogo é montado num PC com Windows, instalado no headset pelo cabo USB e conversa com um
+servidor que roda no PC.
+
+1. Baixe ou clone este repositório.
+2. Coloque o seu backup da versão **1.0.28** em [`game/`](game/README.md), em um destes formatos:
+   - `ff7fs-1.0.28-dlc.zip`, com `PersistentDownloadDir/` (os 35 paks de DLC) e o `ff7fs-1.0.28.xapk` na raiz, ou
+   - um backup do NoxPlayer (`.npbk`) da sua instalação 64 bits, convertido nesse arquivo no primeiro build.
+3. Baixe as ferramentas portáteis para `runtime/` (uma vez). Estes dois comandos precisam de Python 3
+   instalado no PC; os seguintes usam a cópia portátil em `runtime\python\`:
+   ```powershell
+   python bootstrap\fetch_runtime.py        # Python 3.12, JDK 21, apktool, luac 5.3, Oodle, platform-tools, build-tools
+   python bootstrap\fetch_vr_toolchain.py   # Android NDK r27c e o loader OpenXR da Khronos
+   ```
+4. Monte os APKs e os paks do Quest em `build/`:
+   ```powershell
+   .\runtime\python\python.exe bootstrap\build_quest.py
+   ```
+5. Com o headset no cabo USB (modo desenvolvedor ligado), instale o jogo e copie o DLC (uma vez):
+   ```powershell
+   .\runtime\python\python.exe tools\quest_session.py install
+   .\runtime\python\python.exe tools\quest_session.py deploy --dlc --lan
+   ```
+6. Dê duplo clique em **`Start Quest Server.bat`** e abra o jogo no headset. O cabo não é mais necessário:
+   o servidor fica na rede de casa (ver [Rede e segurança](#rede-e-segurança)).
+
+---
+
+## Estado e limitações
+
+O que funciona:
+- VR nativo com OpenXR (`native_vr/ff7fs_openxr.cpp`): renderização estéreo 6DoF nas partidas a 72 Hz, os
+  menus e a HUD 2D originais numa camada separada, tela 2D no título e no lobby e vinheta de conforto.
+- Câmeras VR em 1ª e 3ª pessoa, câmera espectadora, mira 6DoF pela mão direita nas lunetas e ponteiro
+  laser nos menus. Comandos dos controles Touch Plus e de gamepads Bluetooth em
+  [docs/CONTROLS.md](docs/CONTROLS.md) (inglês).
+- Lobby, menus e partidas offline, com o mesmo servidor da edição de PC (`emulador-pc-git`; os arquivos
+  compartilhados estão em `SHARED_FROM_PCGIT.json`). As partidas usam os bots, chefes e eventos nativos do
+  jogo.
+- `settings.ini` para gráficos, Laya e opções de jogo, aplicado a cada deploy.
+
+Limitações:
+- É preciso um PC com Windows para montar, instalar e rodar o servidor. Um app da SideQuest que faça tudo
+  no headset está planejado, mas não está disponível.
+- Não há multiplayer online pela internet.
+- As quantidades ganhas após a partida (XP, Gil, Medalhas Moogle, estrelas do passe) são **estimativas**:
+  as fórmulas originais rodavam no servidor oficial e não foram preservadas. Outros dados reconstruídos
+  estão marcados como inferidos no código.
+- Só a versão 1.0.28 (64 bits) é suportada, e só o Meta Quest 3 foi testado.
+
+Adições que não existiam no jogo original, todas opcionais:
+- **Laya**, uma jogadora/companheira de IA (botão no Lobby; o serviço roda no PC).
+- Ornamentos **Buster Sword Mimic** (`settings.ini`, `[Gameplay] buster_sword`).
+- **Transformação em herói Legend** ao pousar com as skins de corpo de FF7.
+- Tradução para **português do Brasil** (`settings.ini`, `[Gameplay] language`).
+
+---
+
+## Requisitos
+
+| Componente | Requisito |
+|---|---|
+| **Headset** | Meta Quest 3 com modo desenvolvedor ligado |
+| **PC** | Windows 10/11 64 bits, Python 3 para os dois primeiros comandos, ~20 GB livres (`game/`, `runtime/`, `build/`) |
+| **Espaço no headset** | ~5 GB livres (jogo e 35 paks de DLC) |
+| **Conexão** | Cabo USB para instalar; a mesma rede Wi-Fi do PC para jogar |
+
+---
+
+## Rede e segurança
+
+- O `Start Quest Server.bat` roda `tools/quest_session.py serve --lan`: o servidor fica visível na rede de
+  casa, para jogar sem cabo.
+- O Firewall do Windows precisa de **uma** regra, criada uma vez como administrador. Ela vale só para o
+  Python deste repositório, para a porta TCP 18080 e para a rede local:
+  ```powershell
+  New-NetFirewallRule -DisplayName "FF7FS Quest server (Wi-Fi)" -Direction Inbound -Action Allow -Program "<repo>\runtime\python\python.exe" -Protocol TCP -LocalPort 18080 -RemoteAddress LocalSubnet -Profile Any
+  ```
+  Crie a regra **antes** da primeira abertura: se o Windows perguntar e você clicar em *Cancelar*, ele cria
+  uma regra de bloqueio que vence a de liberação.
+- Só pelo cabo: `.\runtime\python\python.exe tools\quest_session.py serve` (ouve em `127.0.0.1` e chega ao
+  headset por `adb reverse`; nenhuma porta é aberta).
+- Não exponha o servidor à internet.
+
+---
+
+## Estrutura do repositório
+
+| Pasta | No Git | Função |
+|---|:---:|---|
+| `native_vr/` | Sim | Módulo OpenXR (`ff7fs_openxr.cpp`) e o script de compilação pelo NDK |
+| `patches/` | Sim | Patch de manifest/smali do Quest, patches do `libUE4.so`, `Engine.ini` do Quest, diffs Lua |
+| `mods/` | Sim | Módulos Lua escritos para este projeto e os construtores de paks e do catálogo |
+| `bootstrap/` | Sim | Download das ferramentas, leitura das chaves, `build_quest.py` |
+| `server/` | Sim | Servidor local (cópia de `emulador-pc-git/server/`) |
+| `tools/` | Sim | `quest_session.py`, `sync_from_pcgit.py`, `dev_lua.py`, auditoria do repositório |
+| `docs/` | Sim | [Controles](docs/CONTROLS.md), [Solução de problemas](docs/TROUBLESHOOTING.md) (inglês) |
+| `game/` | Não | O seu backup do jogo |
+| `runtime/` | Não | Python, JDK, build-tools do Android, NDK, loader OpenXR e apktool portáteis |
+| `build/` | Não | APKs, paks, `catalog.json` e keystore gerados |
+| `userdata/` | Não | Save e logs do servidor |
+
+---
+
+## Documentação
+
+Em inglês:
+- [ARCHITECTURE.md](ARCHITECTURE.md) — como o build do Quest, o módulo OpenXR e o servidor se encaixam.
+- [CONTRIBUTING.md](CONTRIBUTING.md) — fluxo de desenvolvimento, código compartilhado e regras para pull requests.
+- [docs/CONTROLS.md](docs/CONTROLS.md) — comandos dos controles Touch Plus e de gamepad.
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) — problemas de instalação, rede e build.
+
+---
+
+## Contribuindo
+
+Contribuições são bem-vindas. Leia o [CONTRIBUTING.md](CONTRIBUTING.md) antes; todo pull request passa
+pelo `tools/verify_clean_repo.py`, que impede a entrada de arquivos ou chaves do jogo. O código de servidor
+e de build compartilhado com a edição de PC é alterado no `emulador-pc-git` e copiado para cá com
+`tools/sync_from_pcgit.py`.
+
+---
+
+## Créditos
+
+- Desenvolvido por **[p3maker](https://github.com/p3maker)**.
+- *Final Fantasy VII: The First Soldier* foi desenvolvido pela Ateam Entertainment e publicado pela Square Enix.
+- Ferramentas de terceiros baixadas pelos scripts de bootstrap: Python, Eclipse Temurin, build-tools e NDK
+  do Android, loader OpenXR da Khronos (Apache-2.0), apktool e Lua 5.3, cada uma sob a própria licença.
+
+## Licença
+
+Copyright (C) 2026 p3maker. O código-fonte deste repositório está sob a
+**GNU General Public License v3.0** — veja [LICENSE](LICENSE).
+*Final Fantasy VII: The First Soldier* e todos os nomes, marcas e assets relacionados pertencem à
+Square Enix Co., Ltd. e à Ateam Entertainment Inc.

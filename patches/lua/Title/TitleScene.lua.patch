@@ -1,0 +1,40 @@
+--- a/Title/TitleScene.lua
++++ b/Title/TitleScene.lua
+@@ -24,10 +24,37 @@
+ 	function MyClass:initialize()
+ 
+ 
++		-- [FF7FS local preservation] Optional startup language override via settings.ini ([Gameplay] language = pt/en/ja/ko)
++		local cfgLangId = nil
++		if not MyClass._ff7fsLangAppliedOnce then
++			MyClass._ff7fsLangAppliedOnce = true
++			local okUs, userSettings = pcall( require, "System/UserSettings" )
++			if okUs and type( userSettings ) == "table" and userSettings.get ~= nil then
++				local lstr = string.lower( tostring( userSettings.get( "gameplay", "language", "auto" ) or "auto" ) )
++				local map = {
++					pt = LangaugeType.PT,
++					["pt-br"] = LangaugeType.PT,
++					pt_br = LangaugeType.PT,
++					en = LangaugeType.EN,
++					ja = LangaugeType.JA,
++					jp = LangaugeType.JA,
++					ko = LangaugeType.KO,
++				}
++				local targetId = map[ lstr ]
++				if targetId ~= nil and CommonUtility.getLangaugeId() ~= targetId then
++					cfgLangId = targetId
++				end
++			end
++		end
++
+ 		if not StSystemLibrary.IsEditorWorld( UEDataStore.getWorldContext() )
+ 			and UEDataStore.getPlayerState().ChangeLanguageId ~= 0 then
+ 
+ 			self:startChangeLanguageSequence( UEDataStore.getPlayerState().ChangeLanguageId )
++
++		elseif cfgLangId ~= nil then
++
++			self:startChangeLanguageSequence( cfgLangId )
+ 
+ 		elseif CommonUtility.isCloseLangauge() then
+ 

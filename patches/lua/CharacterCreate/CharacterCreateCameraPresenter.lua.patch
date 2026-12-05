@@ -1,0 +1,37 @@
+--- a/CharacterCreate/CharacterCreateCameraPresenter.lua
++++ b/CharacterCreate/CharacterCreateCameraPresenter.lua
+@@ -212,6 +212,8 @@
+ 		self:setCameraZoomRange( self._animationState )
+ 
+ 		self._characterCustomModel:setCameraInfo( self._cameraBodyFoucusLocation, self._cameraBodyFoucusRotation )
++		-- [FF7FS local preservation] 2x closer zoom on full body in 6DoF VR CharacterCreate
++		if ff7fsSetVrZoom then ff7fsSetVrZoom( 260 ) end
+ 	end
+ 
+ --==============================================================================================
+@@ -244,9 +246,12 @@
+ 		if param.state == Define.CharacterCreateState.SEX or param.state == Define.CharacterCreateState.CONFIRMATION then
+ 
+ 			self:setCameraAnimation( self.ANIMATION_STATE_BACK )
++			if ff7fsSetVrZoom then ff7fsSetVrZoom( 260 ) end
+ 		else
+ 
+ 			self:setCameraAnimation( self.ANIMATION_STATE_FORWARD )
++			-- [FF7FS local preservation] disable extra forward zoom when camera is already 110cm from face
++			if ff7fsSetVrZoom then ff7fsSetVrZoom( 0 ) end
+ 		end
+ 	end
+ 
+@@ -259,10 +264,12 @@
+ 
+ 			self:setCameraAnimation( self.ANIMATION_STATE_BACK )
+ 			self._isCameraZoomTouchWidget = false
++			if ff7fsSetVrZoom then ff7fsSetVrZoom( 260 ) end
+ 		elseif param.partsType ~= Define.CharacterCreateSelectPartsType.NONE then
+ 
+ 			self:setCameraAnimation( self.ANIMATION_STATE_FORWARD )
+ 			self._isCameraZoomTouchWidget = true
++			if ff7fsSetVrZoom then ff7fsSetVrZoom( 0 ) end
+ 		end
+ 	end
+ 

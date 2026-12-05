@@ -1,0 +1,44 @@
+--- a/Lobby/Season/CommonSeasonMenuView.lua
++++ b/Lobby/Season/CommonSeasonMenuView.lua
+@@ -40,6 +40,8 @@
+ 		self:addUIRef( "seasonMovieButton" )
+ 		self:addUIRef( "helpButton" )
+ 		self:addUIRef( "helpText" )
++		-- [FF7FS local preservation] baked "FINAL SEASON / To Each Battlefield" (season 5) title image
++		self:addUIRef( "ExLocalizeImage_59" )
+ 
+ 		self:addToViewport( Define.ZOrderLevel.SCENE_VIEW )
+ 	end
+@@ -103,6 +105,32 @@
+ 	end
+ 
+ 	-----------------------------------------------------
++	-- ff7fsSetSeasonTitleImage
++	-- [FF7FS local preservation] this build only ships the FINAL SEASON (5) header art; the other
++	-- seasons' original badge + name sprites come from pakchunk9977_seasonart (tools/build_season_art_pak.py)
++	-----------------------------------------------------
++	MyClass.FF7FS_SEASON_TITLE_SPRITE = "T_TextImageSeasonTitle"
++
++	function MyClass:ff7fsSetSeasonTitleImage( seasonId, buildArtSeasonId )
++
++		local folder = "BattlePass/Frames/"
++		if seasonId ~= buildArtSeasonId then
++
++			folder = "BattlePass/Frame" .. tostring( seasonId ) .. "/"
++		end
++
++		local sprite = slua.loadObject( PathUtility.getLocalizeUIAtlasPath( folder .. self.FF7FS_SEASON_TITLE_SPRITE ) )
++		if sprite == nil then
++
++			self:setVisible( false, false, "ExLocalizeImage_59" )
++			return
++		end
++
++		self:setBrushFromSprite( sprite, nil, nil, "ExLocalizeImage_59" )
++		self:setVisible( true, false, "ExLocalizeImage_59" )
++	end
++
++	-----------------------------------------------------
+ 	-- setVisibleTips
+ 	-----------------------------------------------------
+ 	function MyClass:setVisibleTips( visible )

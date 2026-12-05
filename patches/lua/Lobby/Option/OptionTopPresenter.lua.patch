@@ -1,0 +1,43 @@
+--- a/Lobby/Option/OptionTopPresenter.lua
++++ b/Lobby/Option/OptionTopPresenter.lua
+@@ -79,6 +79,10 @@
+ 			self._optionTopBattleView:addListener( "retireButton", "OnClicked", handler( self, self.onClickedRetireButton ) )
+ 			self._optionTopBattleView:addListener( "exitButton", "OnClicked", handler( self, self.onClickedExitButton ) )
+ 			self._optionTopBattleView:addListener( "forceEndButton", "OnClicked", handler( self, self.onClickedForceEndButton ) )
++			-- [FF7FS local preservation] Bind in-battle "BOT ON/OFF" switch (visible only when Laya = ON)
++			if self._optionTopBattleView:isUIRef( "ff7fsBotToggleButton" ) then
++				self._optionTopBattleView:addListener( "ff7fsBotToggleButton", "OnClicked", handler( self, self.onClickedFf7fsBotToggle ) )
++			end
+ 		end
+ 	end
+ 
+@@ -157,6 +161,29 @@
+ 
+ 		local category = tonumber( widget:getTag() )
+ 		self._optionTopModel:setSelectCategory( category )
++	end
++
++	-----------------------------------------------------
++	-- [FF7FS local preservation] onClickedFf7fsBotToggle
++	-- Toggle Laya strategic autopilot for the local player's own character (PC & Quest 3 VR)
++	-----------------------------------------------------
++	function MyClass:onClickedFf7fsBotToggle()
++
++		local now = os.clock()
++		if self._ff7fsLastBotToggleClock ~= nil and ( now - self._ff7fsLastBotToggleClock ) < 0.25 then
++			return
++		end
++		self._ff7fsLastBotToggleClock = now
++
++		pcall( function() SoundManager.getInstance():sendEvent( "SE_UI_General_Decision" ) end )
++
++		local okReq, layaMod = pcall( require, "System/LayaDirector" )
++		if okReq and type( layaMod ) == "table" and layaMod.togglePlayerBot ~= nil then
++			local newState = layaMod.togglePlayerBot()
++			if self._optionTopBattleView ~= nil and self._optionTopBattleView.ff7fsUpdateBotToggleVisual ~= nil then
++				pcall( self._optionTopBattleView.ff7fsUpdateBotToggleVisual, self._optionTopBattleView, newState )
++			end
++		end
+ 	end
+ 
+ 	-----------------------------------------------------

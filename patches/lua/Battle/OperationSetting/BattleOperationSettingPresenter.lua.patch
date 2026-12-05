@@ -1,0 +1,52 @@
+--- a/Battle/OperationSetting/BattleOperationSettingPresenter.lua
++++ b/Battle/OperationSetting/BattleOperationSettingPresenter.lua
+@@ -135,6 +135,26 @@
+ 	end
+ 
+ 	-----------------------------------------------------
++	-- [FF7FS local preservation] Apply clean PC & VR default HUD layout
++	-- (mobile touch controls tucked into the top hidden tray) whenever no custom layout is saved yet
++	-----------------------------------------------------
++	function MyClass:ff7fsApplyDefaultHiddenLayoutIfNeeded( categoryType, partsData )
++
++		if categoryType ~= Define.OperationSettingCategoryType.PERSON_CONTROLL then
++
++			return partsData
++		end
++
++		local okMod, hudMod = pcall( require, "System/DefaultHudLayout" )
++		if okMod and type( hudMod ) == "table" and hudMod.isEmptyLayout ~= nil and hudMod.isEmptyLayout( partsData ) then
++
++			return hudMod.buildPartsData( function( viewName ) return self:getView( viewName ) end )
++		end
++
++		return partsData
++	end
++
++	-----------------------------------------------------
+ 	-- EVENT_load
+ 	-----------------------------------------------------
+ 	function MyClass:EVENT_load( param )
+@@ -143,7 +163,8 @@
+ 		self:setupViewParts( categoryType, self._changePartsDefaultData[ categoryType ] )
+ 		self._changePartsDefaultData[ categoryType ] = {}
+ 
+-		self:setupViewParts( categoryType, param.partsData )
++		local partsData = self:ff7fsApplyDefaultHiddenLayoutIfNeeded( categoryType, param.partsData )
++		self:setupViewParts( categoryType, partsData )
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -153,6 +174,12 @@
+ 
+ 		self:setupViewParts( categoryType, self._changePartsDefaultData[ categoryType ] )
+ 		self._changePartsDefaultData[ categoryType ] = {}
++
++		local defaultParts = self:ff7fsApplyDefaultHiddenLayoutIfNeeded( categoryType, nil )
++		if defaultParts ~= nil then
++
++			self:setupViewParts( categoryType, defaultParts )
++		end
+ 	end
+ 
+ 	-----------------------------------------------------

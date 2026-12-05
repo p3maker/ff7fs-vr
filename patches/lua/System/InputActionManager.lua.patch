@@ -1,0 +1,181 @@
+--- a/System/InputActionManager.lua
++++ b/System/InputActionManager.lua
+@@ -67,6 +67,94 @@
+ 
+ 		self._keyConfigInputCallback = nil
+ 		self._inputPressActionList = {}
++
++		-- [FF7FS local preservation] 72 Hz head-gaze cursor for Lobby & all 2D Cinema VR menus
++		if self._ff7fsCinemaGazeTickHandler == nil and TickFrameManager ~= nil then
++			self._ff7fsCinemaGazeTickHandler = handler( self, self.ff7fsUpdateVrCinemaGazeCursor )
++			TickFrameManager.getInstance():registerGlobalTickFunc( ( Define and Define.TickFramePriority and Define.TickFramePriority.SYSTEM ) or 0, self._ff7fsCinemaGazeTickHandler )
++		end
++	end
++
++	-----------------------------------------------------
++	-- [FF7FS local preservation] VR Title "Tap to start": the first A / trigger press did nothing; it only worked
++	-- after a popup (the exit dialog) opened and closed, because closing it runs InputWindow:onInputFocusIn ->
++	-- changeInputDevice( device, true ), which for a GamePad makes the page focusable, turns on the gamepad mouse
++	-- (onSetGamePadMode) and sets the first focus. On the Quest the only input is the Touch Plus (sent to UE4 as
++	-- gamepad 0), so run that same official call once per Title page, 1 s after it becomes the current window.
++	-----------------------------------------------------
++	function MyClass:ff7fsVrTitleGamePadFocus( dt )
++		local win = WindowManager.getInstance():getCurrentWindow()
++		if win == nil or win.class == nil or win.class.__cname ~= "TitlePage" then
++			self._ff7fsVrTitleWin = nil
++			return
++		end
++		if self._ff7fsVrTitleWin ~= win then
++			self._ff7fsVrTitleWin = win
++			self._ff7fsVrTitleWait = 1.0
++			self._ff7fsVrTitleDone = false
++		end
++		if self._ff7fsVrTitleDone then return end
++		self._ff7fsVrTitleWait = self._ff7fsVrTitleWait - ( tonumber( dt ) or 0.0 )
++		if self._ff7fsVrTitleWait > 0 then return end
++		self._ff7fsVrTitleDone = true
++		local device = self:getInputDeviceType()
++		win:changeInputDevice( EStInputDeviceType.GamePad, true )
++		ff7fsLog( "[VrTitle] gamepad focus applied (input device was " .. tostring( device ) .. ", gamepad mouse="
++			.. tostring( self:isGamePadMouseMode() ) .. ")" )
++	end
++
++	-----------------------------------------------------
++	-- [FF7FS local preservation] Unified 72 Hz Right Touch Plus Laser Pointer across ALL VR menus
++	-- (Title, Lobby, Friends, Shop, Briefing Map, Pre-Combat Waiting Lobby, Battle HUD/Pause/Options, Result)
++	-----------------------------------------------------
++	function MyClass:ff7fsUpdateVrCinemaGazeCursor( dt )
++		local inBattle = ( ff7fsIsVrBattleMode and ff7fsIsVrBattleMode() ) == true
++		local uiHudOn = ( ff7fsIsVrUiCursorMode and ff7fsIsVrUiCursorMode() ) == true
++		local padMouseOn = ( self._actionManager ~= nil and self:isGamePadMouseMode() ) == true
++		local cursorActive = ( not inBattle ) or uiHudOn or padMouseOn
++		-- [FF7FS local preservation] VR Title: the first A / trigger press never started the game
++		if not inBattle then pcall( self.ff7fsVrTitleGamePadFocus, self, dt ) end
++
++		if ff7fsSetVrMenuCursorActive then
++			ff7fsSetVrMenuCursorActive( inBattle and cursorActive )
++		end
++
++		if not cursorActive then
++			self._ff7fsCinemaGazeLastU = nil
++			self._ff7fsCinemaGazeLastV = nil
++			return
++		end
++		if not ff7fsReadVrGazeUV then return end
++		local u, v = ff7fsReadVrGazeUV()
++		if u == nil or v == nil then return end
++
++		local firstFrame = ( self._ff7fsCinemaGazeLastU == nil )
++		if not firstFrame then
++			if math.abs( u - self._ff7fsCinemaGazeLastU ) < 0.00025 and math.abs( v - self._ff7fsCinemaGazeLastV ) < 0.00025 then
++				return
++			end
++		end
++		self._ff7fsCinemaGazeLastU = u
++		self._ff7fsCinemaGazeLastV = v
++
++		pcall( function()
++			-- In 2D Cinema menus (Title, Lobby, Briefing, Result), keep GamePad mouse cursor visible
++			if ( not inBattle ) and self._actionManager ~= nil and self:isGamePadMode() and not self:isGamePadMouseMode() then
++				self:setGamePadMouseMode( true, false )
++			end
++			local pc = UEDataStore.getPlayerController()
++			if isValid( pc ) and pc.SetMouseLocation ~= nil then
++				local vp = StSystemLibrary.GetViewportSize( UEDataStore.getWorldContext() )
++				if vp ~= nil and vp.X ~= nil and vp.Y ~= nil and vp.X > 0 and vp.Y > 0 then
++					local gx = math.floor( u * vp.X + 0.5 )
++					local gy = math.floor( v * vp.Y + 0.5 )
++					if not inBattle or uiHudOn or padMouseOn then
++						pc.bShowMouseCursor = true
++					end
++					pc:SetMouseLocation( gx, gy )
++				end
++			end
++		end )
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -384,6 +472,14 @@
+ 
+ 		WindowManager.getInstance():changeInputDevice( inputDevice )
+ 
++		-- [FF7FS local preservation] PC keyboard in battle: the emulator mouse is a touch, and touch mode
++		-- makes the HUD focusable, so a click left a button with keyboard focus; the arrow keys then moved
++		-- that focus (Slate navigation) instead of the camera, and a key released there stayed held in game
++		if inputDevice == EStInputDeviceType.MouseAndKeyboard then
++
++			self:ff7fsFocusGameViewportInBattle()
++		end
++
+ 		if inputDevice == EStInputDeviceType.GamePad then
+ 
+ 			FirebaseUtility.sendUseGamePadEvent()
+@@ -396,7 +492,9 @@
+ 
+ 		if inputDevice == EStInputDeviceType.GamePad then
+ 
+-			print("inputDevice " .. tostring( KismetSystemLibrary.GetGamepadControllerName(0) ))
++			local padName = tostring( KismetSystemLibrary.GetGamepadControllerName(0) )
++			print("inputDevice " .. padName)
++			if ff7fsLog then ff7fsLog( "[QuestInput] GamePad active: " .. padName ) end
+ 
+ 			CommonUtility.updateGamepadImage( true )
+ 		else
+@@ -406,10 +504,44 @@
+ 	end
+ 
+ 	---------------------------------------------------
++	-- ff7fsFocusGameViewportInBattle
++	-- [FF7FS local preservation] only in battle: in the lobby the keyboard also types in chat text boxes
++	---------------------------------------------------
++	function MyClass:ff7fsFocusGameViewportInBattle()
++
++		local ok, err = pcall( function()
++
++			if ff7fsIsBattleScene() then
++
++				import( "WidgetBlueprintLibrary" ).SetFocusToGameViewport()
++				-- the mouse bridge injects touches, so the device flips constantly: remap once per controller
++				local playerController = UEDataStore.getPlayerController()
++				if self._ff7fsArrowCameraController ~= tostring( playerController ) then
++
++					self._ff7fsArrowCameraController = tostring( playerController )
++					KeyConfig.ff7fsBindArrowCamera( playerController, "keyboard in battle" )
++				end
++			end
++		end )
++		if not ok then
++
++			ff7fsLog( "keyboard focus to game viewport failed: " .. tostring( err ) )
++		end
++	end
++
++	---------------------------------------------------
+ 	-- setMouseMode
+ 	---------------------------------------------------
+ 	function MyClass:setMouseMode( isUseMouse )
+ 
++		-- [FF7FS local preservation] PC "mouse mode" (cursor + UI input) in battle made the game read the
++		-- next frame as touch and switch back, several times a second while keys were held, and every
++		-- switch dropped the held keys (jerky camera). The emulator mouse is a touch anyway.
++		if isUseMouse and ff7fsIsBattleScene() then
++
++			isUseMouse = false
++		end
++
+ 		if self._actionManager ~= nil then
+ 
+ 			return self._actionManager:SetMouseMode( UEDataStore.getPlayerController(), isUseMouse )
+@@ -420,6 +552,12 @@
+ 	-- setGamePadMouseMode
+ 	---------------------------------------------------
+ 	function MyClass:setGamePadMouseMode( isUseGamePadMouse, isAutomaticSwitch )
++
++		-- [FF7FS local preservation] Keep GamePad UI cursor active while VR Battle UI Cursor Mode (L3) is ON
++		if not isUseGamePadMouse and ff7fsIsVrUiCursorMode and ff7fsIsVrUiCursorMode() then
++
++			isUseGamePadMouse = true
++		end
+ 
+ 		if self._actionManager ~= nil then
+ 

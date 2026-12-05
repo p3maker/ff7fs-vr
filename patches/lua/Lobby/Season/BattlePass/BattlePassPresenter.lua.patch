@@ -1,0 +1,60 @@
+--- a/Lobby/Season/BattlePass/BattlePassPresenter.lua
++++ b/Lobby/Season/BattlePass/BattlePassPresenter.lua
+@@ -140,8 +140,37 @@
+ 		local levels = self._battlePassModel:getAllLevels()
+ 		local level = levels[listViewIndex + 1]
+ 		local seasonLevel = self._battlePassModel:getSeasonLevel()
++		local totalEntries = #levels + ( ( #levels > 7 ) and 1 or 0 )
++
++		-- [FF7FS local preservation] Invisible trailing spacer column so ExListView's max scroll
++		-- can bring the final reward column (e.g. Lv. 150 / Lv. 200) 100% into view without cutting it in half.
++		if level == nil then
++
++			if panelView ~= nil then
++
++				panelView:clearRewardItemPanel()
++				panelView:setVisible( false, false )
++				pcall( function()
++					local root = panelView:getRoot()
++					if isValid( root ) and root.SetRenderOpacity ~= nil then
++						root:SetRenderOpacity( 0.0 )
++					end
++				end )
++			end
++			self._battlePassView:updateArrowButtonVisibilityByIndex( listViewIndex + 1, totalEntries )
++			return
++		end
+ 
+ 		if panelView ~= nil then
++
++			-- [FF7FS local preservation] Restore visibility/opacity if this recycled entry was previously the trailing spacer
++			panelView:setVisible( true, true )
++			pcall( function()
++				local root = panelView:getRoot()
++				if isValid( root ) and root.SetRenderOpacity ~= nil then
++					root:SetRenderOpacity( 1.0 )
++				end
++			end )
+ 
+ 			panelView:initialize( level, seasonLevel )
+ 
+@@ -193,7 +222,7 @@
+ 			end
+ 		end
+ 
+-		self._battlePassView:updateArrowButtonVisibilityByIndex( listViewIndex + 1, #levels )
++		self._battlePassView:updateArrowButtonVisibilityByIndex( listViewIndex + 1, totalEntries )
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -381,7 +410,9 @@
+ 		ListViewUtility.clearList( self._rewardPanelViews, self._battlePassView, "rewardListView" )
+ 		self._rewardPanelViews = {}
+ 
+-		self._battlePassView:addListViewItems( param.levelCount, "rewardListView" )
++		-- [FF7FS local preservation] Append 1 invisible trailing spacer when > 7 columns so the final level is never clipped
++		local extra = ( param.levelCount ~= nil and param.levelCount > 7 ) and 1 or 0
++		self._battlePassView:addListViewItems( param.levelCount + extra, "rewardListView" )
+ 	end
+ 
+ 	-----------------------------------------------------

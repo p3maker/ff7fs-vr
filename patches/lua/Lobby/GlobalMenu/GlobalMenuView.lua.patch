@@ -1,0 +1,69 @@
+--- a/Lobby/GlobalMenu/GlobalMenuView.lua
++++ b/Lobby/GlobalMenu/GlobalMenuView.lua
+@@ -58,6 +58,23 @@
+ 		self:addToViewport( Define.ZOrderLevel.GLOBAL_MENU_VIEW )
+ 		self:cacheGlobalMenuButtonImage()
+ 		self:cacheSeasonButtonImage()
++
++		-- [FF7FS local preservation] hide Shop tab in GlobalMenu (all items are already unlocked locally)
++		self:setVisible( false, false, "shopButton" )
++		self:setVisible( false, false, "shopIconImage" )
++		self:setVisible( false, false, "shopButtonBadgePanel" )
++		self:setVisible( false, false, "shopDiscountTicketPanel" )
++		pcall( function()
++			local btn = self:getUIRef( "shopButton" )
++			local panel = self:getUIRef( "menuButtonPanel" )
++			if btn then
++				btn:SetVisibility( ESlateVisibility.Collapsed )
++				local parent = btn:GetParent()
++				if parent and parent ~= panel then
++					parent:SetVisibility( ESlateVisibility.Collapsed )
++				end
++			end
++		end )
+ 
+ 		self._isPlayedOutAnimation = false
+ 	end
+@@ -183,6 +200,42 @@
+ 	end
+ 
+ 	-----------------------------------------------------
++	-- ff7fsSetSeasonButtonImage
++	-- [FF7FS local preservation] Swap GlobalMenu Season Pass badge (normal & selected)
++	-- to match the selected Season (1-4 from pakchunk9977_seasonart, 5 from 1.0.28 base)
++	-----------------------------------------------------
++	MyClass.FF7FS_BUILD_ART_SEASON_ID = 5
++
++	function MyClass:ff7fsSetSeasonButtonImage( seasonId )
++
++		local folder = "BattlePass/Frames/"
++		if seasonId ~= nil and seasonId ~= self.FF7FS_BUILD_ART_SEASON_ID then
++
++			folder = "BattlePass/Frame" .. tostring( seasonId ) .. "/"
++		end
++
++		local selected = slua.loadObject( PathUtility.getLocalizeUIAtlasPath( folder .. "T_ButtonGlobalMenuSeason2" ) )
++		local deselected = slua.loadObject( PathUtility.getLocalizeUIAtlasPath( folder .. "T_ButtonGlobalMenuSeason1" ) )
++
++		if selected ~= nil then
++			self._selectedSeasonButtonImageCache = selected
++		end
++		if deselected ~= nil then
++			self._deSelectedSeasonButtonImageCache = deselected
++		end
++
++		if self._previousSelectedButtonIndex == Define.GlobalMenuState.BATTLE_PASS then
++			if self._selectedSeasonButtonImageCache ~= nil then
++				self:setBrushFromSprite( self._selectedSeasonButtonImageCache, nil, nil, "seasonButtonImage" )
++			end
++		else
++			if self._deSelectedSeasonButtonImageCache ~= nil then
++				self:setBrushFromSprite( self._deSelectedSeasonButtonImageCache, nil, nil, "seasonButtonImage" )
++			end
++		end
++	end
++
++	-----------------------------------------------------
+ 	-- changeBadgeIcon
+ 	-----------------------------------------------------
+ 	function MyClass:changeBadgeIcon( index, isVisible )

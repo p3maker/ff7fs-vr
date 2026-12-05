@@ -1,0 +1,18 @@
+{
+  "target": "lib/arm64-v8a/libUE4.so",
+  "version": "1.0.28",
+  "expected_size": 131312232,
+  "expected_sha256": "cce5997793004f5e474916d037f804286ccb7b65ffb0931536a4d72f9e36b02d",
+  "patches": [
+    {"foff": "0x05F597DC", "desc": "GetAlwaysLoadSubLevelNames Loop1 (skip Streaming tiles on ListenServer)"},
+    {"foff": "0x05F598E4", "desc": "GetAlwaysLoadSubLevelNames Loop2 (skip Streaming tiles on ListenServer)"},
+    {"foff": "0x0636485C", "desc": "AStLevelScriptActor::BeginPlay enable LevelStreamingVolumes on ListenServer"},
+    {"foff": "0x034E8E00", "desc": "Ninja outbound cipher pin to AES-128-CBC (0x021d4314)"},
+    {"foff": "0x05E2DB08", "desc": "Battle join: use local initial join data on ListenServer"},
+    {"foff": "0x0629A4C0", "desc": "Null-class guard 0x629a4c0 -> 0x629a5ec"},
+    {"foff": "0x0629A4FC", "desc": "Null-class guard 0x629a4fc -> 0x629a5ec"},
+    {"foff": "0x0629A548", "desc": "Null-class guard 0x629a548 -> 0x629a5ec"},
+    {"foff": "0x05CF4A3C", "desc": "Navigation World null guard stub @ 0x71F9E40"},
+    {"foff": "0x05E28BA0", "desc": "Dynamic Recast NavMesh geometry/component notifications stub @ 0x71F9E50"}
+  ]
+}

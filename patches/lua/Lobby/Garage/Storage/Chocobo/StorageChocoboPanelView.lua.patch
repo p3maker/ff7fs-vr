@@ -1,0 +1,55 @@
+--- a/Lobby/Garage/Storage/Chocobo/StorageChocoboPanelView.lua
++++ b/Lobby/Garage/Storage/Chocobo/StorageChocoboPanelView.lua
+@@ -58,13 +58,13 @@
+ 	-----------------------------------------------------
+ 	-- initializeLayout
+ 	-----------------------------------------------------
+-	function MyClass:initialize( sex, name, ability1, ability2, isPreview, isPreset, chocoboId )
++	function MyClass:initialize( sex, name, ability1, ability2, isPreview, isPreset, chocoboId, colorId )
+ 
+ 		self:setText( name, "nameText" )
+ 		self:setVisible( isPreview, false, "selectImage" )
+ 		self:setVisible( isPreset, false, "presetIcon")
+ 		self:setTag( chocoboId, "chocoboIcon" )
+-		self:setChocoboTexture( chocoboId )
++		self:setChocoboTexture( chocoboId, colorId )
+ 
+ 		local sexSprite = self:getSprite( self:getSexIconPath( sex ) )
+ 		self:setBrushFromSprite( sexSprite, nil, nil, "sexIconImage" )
+@@ -140,13 +140,35 @@
+ 	-----------------------------------------------------
+ 	-- setChocoboTexture
+ 	-----------------------------------------------------
+-	function MyClass:setChocoboTexture( chocoboId )
++	function MyClass:setChocoboTexture( chocoboId, colorId )
+ 
+ 		local chocoboIcon = CaptureUtility.loadTexture2DFromFileSystem( self.CAPTURE_FILE_NAME .. chocoboId, self.CAPTURE_RESOLUTION_X, self.CAPTURE_RESOLUTION_Y )
+ 
+ 		if chocoboIcon then
+ 
+ 			self:setBrushFromTexture( chocoboIcon, true, "chocoboIcon" )
++			pcall( function() self:setColorAndOpacity( FLinearColor( 1.0, 1.0, 1.0, 1.0 ), "chocoboIcon" ) end )
++		else
++			-- [FF7FS local preservation] fallback Chocobo icon tinted by colorId when farm portrait PNG hasn't been captured yet
++			local fallbackSprite = self:getSprite( "Common/Icon/Frames/T_IconChocobo2" )
++			if fallbackSprite == nil then
++				fallbackSprite = self:getSprite( "Common/Icon/Frames/T_IconChocobo1" )
++			end
++			if fallbackSprite ~= nil then
++				self:setBrushFromSprite( fallbackSprite, nil, nil, "chocoboIcon" )
++				local tints = {
++					[1] = FLinearColor( 1.00, 0.85, 0.18, 1.0 ), -- Yellow
++					[2] = FLinearColor( 0.95, 0.95, 0.98, 1.0 ), -- White
++					[3] = FLinearColor( 0.25, 0.28, 0.34, 1.0 ), -- Black
++					[4] = FLinearColor( 0.30, 0.72, 1.00, 1.0 ), -- Blue
++					[5] = FLinearColor( 0.32, 0.85, 0.42, 1.0 ), -- Green
++					[6] = FLinearColor( 0.96, 0.32, 0.28, 1.0 ), -- Red
++					[7] = FLinearColor( 0.98, 0.58, 0.76, 1.0 ), -- Pink
++					[8] = FLinearColor( 0.72, 0.45, 0.96, 1.0 ), -- Purple
++				}
++				local tint = tints[ ((tonumber(colorId) or 1) - 1) % 8 + 1 ]
++				pcall( function() self:setColorAndOpacity( tint, "chocoboIcon" ) end )
++			end
+ 		end
+ 	end
+ 

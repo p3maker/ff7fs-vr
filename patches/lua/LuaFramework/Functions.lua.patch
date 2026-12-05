@@ -1,0 +1,363 @@
+--- a/LuaFramework/Functions.lua
++++ b/LuaFramework/Functions.lua
+@@ -297,9 +297,114 @@
+ 	return false
+ end
+ 
++-- [FF7FS local preservation] Lua error reporter.
++-- slua sends callback errors to a C++ Log::Error that is stripped from Shipping builds,
++-- so errors raised inside handler() callbacks are appended to files/ff7fs_lua.log on the device
++-- (pulled by tools/pull_lua_log.ps1).
++local FF7FS_LUA_LOG = "/data/data/com.square_enix.android_googleplay.ff7fsww/files/ff7fs_lua.log"
++local ff7fsReportedErrors = {}
++
++function ff7fsLog( message )
++
++	pcall( function()
++		local file = io.open( FF7FS_LUA_LOG, "a" )
++		if file then
++			file:write( os.date( "%H:%M:%S " ), tostring( message ), "\n" )
++			file:close()
++		end
++	end )
++end
++
++-- [FF7FS local preservation] true while a match (BattleScene) is the current scene
++function ff7fsIsBattleScene()
++
++	local ok, result = pcall( function()
++		local scene = SceneManager.getInstance()._currentScene
++		return scene ~= nil and scene.__cname == "BattleScene"
++	end )
++	return ok and result
++end
++
++function ff7fsReportLuaError( message )
++
++	local key = tostring( message )
++	local count = ( ff7fsReportedErrors[ key ] or 0 ) + 1
++	ff7fsReportedErrors[ key ] = count
++	if count > 3 then
++		return
++	end
++	ff7fsLog( "LUA ERROR (" .. count .. "): " .. key )
++end
++
++local function ff7fsTraceback( err )
++
++	ff7fsReportLuaError( debug.traceback( tostring( err ), 2 ) )
++	return err
++end
++
++ff7fsLog( "[FF7FS] Lua mod loaded" )
++
++-- [FF7FS local preservation] MediaPlayerWidget_WBP.background and blackBackground are ExImage
++-- widgets without a Brush texture (only ColorAndOpacity is set), which render invisible in this
++-- build (same issue as CharacterCreateIconListWidget color swatches). Assign the engine's built-in
++-- opaque WhiteSquareTexture so Square Enix's original fullscreen black pillarbox backdrop draws.
++function ff7fsFixMediaPlayerBackdrop( mediaPlayer )
++	if mediaPlayer == nil then
++		return
++	end
++	local ok, err = pcall( function()
++		local widget = nil
++		if mediaPlayer.GetMediaPlayerWidget ~= nil then
++			widget = mediaPlayer:GetMediaPlayerWidget()
++		end
++		if widget == nil then
++			widget = mediaPlayer.MediaPlayerWidget
++		end
++		local whiteTex = slua.loadObject( "/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture" )
++		local bg = nil
++		local blackBg = nil
++		if widget ~= nil and whiteTex ~= nil then
++			bg = widget.background
++			if bg == nil and widget.FindWidget ~= nil then
++				bg = widget:FindWidget( "background" )
++			end
++			if bg ~= nil then
++				bg:SetBrushFromTexture( whiteTex, false )
++				bg:SetColorAndOpacity( FLinearColor( 0, 0, 0, 1 ) )
++				bg:SetRenderOpacity( 1.0 )
++				bg:SetVisibility( ESlateVisibility.Visible )
++			end
++			blackBg = widget.blackBackground
++			if blackBg == nil and widget.FindWidget ~= nil then
++				blackBg = widget:FindWidget( "blackBackground" )
++			end
++			if blackBg ~= nil then
++				blackBg:SetBrushFromTexture( whiteTex, false )
++			end
++		end
++		ff7fsLog( "[MediaPlayer] fixBackdrop widget=" .. tostring( widget )
++			.. " bg=" .. tostring( bg )
++			.. " blackBg=" .. tostring( blackBg )
++			.. " tex=" .. tostring( whiteTex ) )
++	end )
++	if not ok then
++		ff7fsLog( "[MediaPlayer] fixBackdrop error=" .. tostring( err ) )
++	end
++end
++
++-- [FF7FS local preservation] Pass xpcall's results through a vararg function instead of
++-- table.pack/unpack: handlers run every frame (tick functions), and a table per call was
++-- measurable garbage/CPU on the game thread under ARM translation.
++local function ff7fsHandlerResults( ok, ... )
++	if not ok then
++		error( ( ... ), 0 )
++	end
++	return ...
++end
++
+ function handler(obj, method)
+ 	return function(...)
+-		return method(obj, ...)
++		return ff7fsHandlerResults( xpcall( method, ff7fsTraceback, obj, ... ) )
+ 	end
+ end
+ 
+@@ -757,3 +862,244 @@
+ 
+ 	return nil
+ end
++
++-- [FF7FS local preservation] Signal Battle (6DoF 3D VR) vs Menus (2D Cinema) to libff7fs_openxr.so
++local _ff7fsLastVrBattle = nil
++function ff7fsSetVrBattleMode(inBattle)
++	local val = inBattle and 1 or 0
++	if _ff7fsLastVrBattle == val then return end
++	_ff7fsLastVrBattle = val
++	pcall(function()
++		local f = io.open("/data/user/0/com.square_enix.android_googleplay.ff7fsww/files/vr_mode_in_battle.txt", "w")
++		if f then
++			f:write(tostring(val))
++			f:close()
++		end
++	end)
++end
++
++function ff7fsIsVrBattleMode()
++	return _ff7fsLastVrBattle == 1
++end
++
++function ff7fsRequestVrUiCursorMode(active)
++	local val = active and "1" or "0"
++	pcall(function()
++		local f = io.open("/data/user/0/com.square_enix.android_googleplay.ff7fsww/files/vr_ui_cursor_req.txt", "w")
++		if f then
++			f:write(val)
++			f:close()
++		end
++	end)
++end
++
++function ff7fsSetVrZoom(cm)
++	-- Kept as no-op for compatibility; menus always run in 2D Cinema mode.
++end
++
++-- [FF7FS local preservation] Track VR Battle UI Cursor Mode toggled via Left Menu in libff7fs_openxr.so
++local _ff7fsVrUiCursorActive = false
++function ff7fsIsVrUiCursorMode()
++	return _ff7fsVrUiCursorActive
++end
++
++-- [FF7FS local preservation] Signal whether any in-battle UE4 menu cursor is visible (Pre-Combat Lobby,
++-- Pause, Options, Map, Style Select, etc.) so libff7fs_openxr.so raycasts the Right Touch Plus laser onto it.
++local _ff7fsLastVrMenuCursor = nil
++function ff7fsSetVrMenuCursorActive(active)
++	local val = active and 1 or 0
++	if _ff7fsLastVrMenuCursor == val then return end
++	_ff7fsLastVrMenuCursor = val
++	pcall(function()
++		local f = io.open("/data/user/0/com.square_enix.android_googleplay.ff7fsww/files/vr_menu_cursor_active.txt", "w")
++		if f then
++			f:write(tostring(val))
++			f:close()
++		end
++	end)
++end
++
++function ff7fsSetVrUiCursorActiveFlag(active)
++	_ff7fsVrUiCursorActive = (active == true)
++end
++
++function ff7fsReadVrUiCursorMode()
++	local active = false
++	pcall(function()
++		local f = io.open("/data/user/0/com.square_enix.android_googleplay.ff7fsww/files/vr_ui_cursor_mode.txt", "r")
++		if f then
++			local txt = f:read(4)
++			f:close()
++			if txt and string.sub(txt, 1, 1) == "1" then
++				active = true
++			end
++		end
++	end)
++	return active
++end
++
++-- [FF7FS local preservation] Track VR First-Person Camera Mode toggled via R3 in libff7fs_openxr.so
++function ff7fsReadVrFirstPerson()
++	local active = false
++	pcall(function()
++		local f = io.open("/data/user/0/com.square_enix.android_googleplay.ff7fsww/files/vr_first_person.txt", "r")
++		if f then
++			local txt = f:read(4)
++			f:close()
++			if txt and string.sub(txt, 1, 1) == "1" then
++				active = true
++			end
++		end
++	end)
++	return active
++end
++
++function ff7fsResetVrFirstPerson()
++	pcall(function()
++		local f = io.open("/data/user/0/com.square_enix.android_googleplay.ff7fsww/files/vr_first_person.txt", "w")
++		if f then
++			f:write("0")
++			f:close()
++		end
++	end)
++end
++
++-- [FF7FS local preservation] Track VR Comfort Spectator 3P Camera toggled via double-click R3 in libff7fs_openxr.so
++function ff7fsReadVrSpecCam()
++	local active = false
++	pcall(function()
++		local f = io.open("/data/user/0/com.square_enix.android_googleplay.ff7fsww/files/vr_spec_cam.txt", "r")
++		if f then
++			local txt = f:read(4)
++			f:close()
++			if txt and string.sub(txt, 1, 1) == "1" then
++				active = true
++			end
++		end
++	end)
++	return active
++end
++
++function ff7fsResetVrSpecCam()
++	pcall(function()
++		local f = io.open("/data/user/0/com.square_enix.android_googleplay.ff7fsww/files/vr_spec_cam.txt", "w")
++		if f then
++			f:write("0")
++			f:close()
++		end
++		local of = io.open("/data/user/0/com.square_enix.android_googleplay.ff7fsww/files/vr_spec_orbit.txt", "w")
++		if of then
++			of:write("0 0")
++			of:close()
++		end
++	end)
++end
++
++function ff7fsReadVrSpecOrbit()
++	local ox, oy = 0.0, 0.0
++	pcall(function()
++		local f = io.open("/data/user/0/com.square_enix.android_googleplay.ff7fsww/files/vr_spec_orbit.txt", "r")
++		if f then
++			local txt = f:read(32)
++			f:close()
++			if txt then
++				local sx, sy = string.match(txt, "([%-%d%.]+)%s+([%-%d%.]+)")
++				if sx and sy then
++					ox = tonumber(sx) or 0.0
++					oy = tonumber(sy) or 0.0
++				end
++			end
++		end
++	end)
++	return ox, oy
++end
++
++-- [FF7FS local preservation] Read headset gaze UV [0..1, 0..1] on fixed Battle HUD quad from libff7fs_openxr.so
++function ff7fsReadVrGazeUV()
++	local u, v = nil, nil
++	pcall(function()
++		local f = io.open("/data/user/0/com.square_enix.android_googleplay.ff7fsww/files/vr_gaze_uv.txt", "r")
++		if f then
++			local txt = f:read(32)
++			f:close()
++			if txt then
++				local su, sv = string.match(txt, "([%-%d%.]+)%s+([%-%d%.]+)")
++				if su and sv then
++					u = tonumber(su)
++					v = tonumber(sv)
++				end
++			end
++		end
++	end)
++	return u, v
++end
++
++-- [FF7FS local preservation] Signal active gun ADS/scope zoom to libff7fs_openxr.so for left-controller motion aim
++local _ff7fsLastVrAds = nil
++function ff7fsSetVrAdsActive(active)
++	local val = active and 1 or 0
++	if _ff7fsLastVrAds == val then return end
++	_ff7fsLastVrAds = val
++	pcall(function()
++		local f = io.open("/data/user/0/com.square_enix.android_googleplay.ff7fsww/files/vr_ads_active.txt", "w")
++		if f then
++			f:write(tostring(val))
++			f:close()
++		end
++	end)
++end
++
++-- [FF7FS local preservation] Read instantaneous 72 Hz left-controller ADS target (active, pitch, yaw) from libff7fs_openxr.so
++function ff7fsReadVrAdsTarget()
++	local active, pitch, yaw = false, nil, nil
++	pcall(function()
++		local f = io.open("/data/user/0/com.square_enix.android_googleplay.ff7fsww/files/vr_ads_target.txt", "r")
++		if f then
++			local txt = f:read(48)
++			f:close()
++			if txt then
++				local sa, sp, sy = string.match(txt, "(%d+)%s+([%-%d%.]+)%s+([%-%d%.]+)")
++				if sa == "1" and sp and sy then
++					pitch = tonumber(sp)
++					yaw = tonumber(sy)
++					if pitch ~= nil and yaw ~= nil then
++						active = true
++					end
++				end
++			end
++		end
++	end)
++	return active, pitch, yaw
++end
++
++-- [FF7FS local preservation] Signal pickup/loot-box item list open state to libff7fs_openxr.so
++-- so Right Stick vertical locks to scrolling the list (while horizontal keeps turning camera)
++local _ff7fsLastVrPickupList = nil
++function ff7fsSetVrPickupListOpen(isOpen)
++	local val = isOpen and 1 or 0
++	if _ff7fsLastVrPickupList == val then return end
++	_ff7fsLastVrPickupList = val
++	pcall(function()
++		local f = io.open("/data/user/0/com.square_enix.android_googleplay.ff7fsww/files/vr_pickup_list.txt", "w")
++		if f then
++			f:write(tostring(val))
++			f:close()
++		end
++	end)
++end
++
++function ff7fsReadVrPickupRsyDir()
++	local dir = 0
++	pcall(function()
++		local f = io.open("/data/user/0/com.square_enix.android_googleplay.ff7fsww/files/vr_pickup_rsy.txt", "r")
++		if f then
++			local txt = f:read(8)
++			f:close()
++			if txt then
++				local n = tonumber(string.match(txt, "([%-%d]+)"))
++				if n == 1 or n == -1 then dir = n end
++			end
++		end
++	end)
++	return dir
++end

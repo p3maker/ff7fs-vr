@@ -1,0 +1,127 @@
+--- a/Lobby/Shop/ShopMenuWidget.lua
++++ b/Lobby/Shop/ShopMenuWidget.lua
+@@ -14,6 +14,42 @@
+ 	}
+ 
+ 	MyClass.VISIBLE_ARROW_SCROLL_OFFSET = 50
++
++	-- [FF7FS local preservation] page arrows of the paged item shop: centred, this far from the middle
++	MyClass.FF7FS_PAGE_ARROW_GAP = 60
++
++	-----------------------------------------------------
++	-- [FF7FS local preservation] canvas slot helpers
++	-----------------------------------------------------
++	function MyClass.ff7fsLogSlot( name, widget )
++
++		local ok, info = pcall( function()
++
++			local slot = widget.Slot
++			local a = slot:GetAnchors()
++			local al = slot:GetAlignment()
++			local p = slot:GetPosition()
++			local s = slot:GetSize()
++			return string.format( "%s anchors=(%.3f,%.3f)-(%.3f,%.3f) align=(%.2f,%.2f) pos=(%.1f,%.1f) size=(%.1f,%.1f) auto=%s",
++				name, a.Minimum.X, a.Minimum.Y, a.Maximum.X, a.Maximum.Y, al.X, al.Y, p.X, p.Y, s.X, s.Y, tostring( slot:GetAutoSize() ) )
++		end )
++		ff7fsLog( ok and info or ( name .. " slot: " .. tostring( info ) ) )
++	end
++
++	-- moves a widget horizontally inside its canvas panel, keeping its vertical placement
++	function MyClass.ff7fsPlaceX( widget, anchorX, alignX, posX )
++
++		local slot = widget.Slot
++		local a = slot:GetAnchors()
++		local al = slot:GetAlignment()
++		local p = slot:GetPosition()
++		local anchors = FAnchors()
++		anchors.Minimum = FVector2D( anchorX, a.Minimum.Y )
++		anchors.Maximum = FVector2D( anchorX, a.Maximum.Y )
++		slot:SetAnchors( anchors )
++		slot:SetAlignment( FVector2D( alignX, al.Y ) )
++		slot:SetPosition( FVector2D( posX, p.Y ) )
++	end
+ 
+ 	-----------------------------------------------------
+ 	--  ctor
+@@ -37,6 +73,11 @@
+ 	-----------------------------------------------------
+ 	function MyClass:dispose()
+ 
++		if Global.FF7FSShopMenuWidget == self then
++
++			Global.FF7FSShopMenuWidget = nil
++		end
++
+ 		if self._bannerPanelTable ~= nil then
+ 
+ 			for key, param in pairs( self._bannerPanelTable ) do
+@@ -115,6 +156,43 @@
+ 		self:scrollToIndex( self._selectedIndex - 1, false, EDescendantScrollDestination.IntoView, "buttonScrollBox" )
+ 
+ 		self:registerTickFunc()
++
++		Global.FF7FSShopMenuWidget = self
++		self:ff7fsApplyShopPager()
++	end
++
++	-----------------------------------------------------
++	-- ff7fsApplyShopPager
++	-- [FF7FS local preservation] on the paged item shop (LobbyItemShopSelectShopPresenter) the
++	-- lone "Specialty Shop" banner is hidden and this widget's own left/right arrows turn pages
++	-----------------------------------------------------
++	function MyClass:ff7fsApplyShopPager()
++
++		local pager = Global.FF7FSShopPager
++		if pager == nil then
++
++			return
++		end
++
++		self:unregisterTickFunc()
++		self:setVisible( false, false, "buttonScrollBox" )
++
++		if not self._ff7fsArrowsCentered then
++
++			self._ff7fsArrowsCentered = true
++			local left = self:getUIRef( "leftArrowPanel" )
++			local right = self:getUIRef( "rightArrowPanel" )
++			self.ff7fsLogSlot( "leftArrowPanel", left )
++			self.ff7fsLogSlot( "rightArrowPanel", right )
++			local ok, err = pcall( function()
++
++				self.ff7fsPlaceX( left, 0.5, 1.0, -self.FF7FS_PAGE_ARROW_GAP )
++				self.ff7fsPlaceX( right, 0.5, 0.0, self.FF7FS_PAGE_ARROW_GAP )
++			end )
++			if not ok then ff7fsLog( "page arrows: " .. tostring( err ) ) end
++		end
++		self:setVisible( pager.hasPages, false, "leftArrowPanel" )
++		self:setVisible( pager.hasPages, false, "rightArrowPanel" )
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -133,6 +211,12 @@
+ 	-- updateArrowVisible
+ 	-----------------------------------------------------
+ 	function MyClass:updateArrowVisible()
++
++		if Global.FF7FSShopPager then
++
++			self:ff7fsApplyShopPager()
++			return
++		end
+ 
+ 		local scrollOffset = self:getScrollOffset( "buttonScrollBox" )
+ 		local scrollOffsetOfEnd = self:getScrollOffsetOfEnd( "buttonScrollBox" )
+@@ -256,6 +340,12 @@
+ 
+ 		local value = tonumber( widget:getTag() )
+ 
++		if Global.FF7FSShopPager then
++
++			Global.FF7FSShopPager.navigate( value )
++			return
++		end
++
+ 		local scrollOffset = self:getScrollOffset( "buttonScrollBox" )
+ 		local scrollOffsetOfEnd = self:getScrollOffsetOfEnd( "buttonScrollBox" )
+ 

@@ -1,0 +1,59 @@
+--- a/CharacterCreate/CharacterCreateIconListWidget.lua
++++ b/CharacterCreate/CharacterCreateIconListWidget.lua
+@@ -175,6 +175,9 @@
+ 			colorId = colorIds[ i ]
+ 			self._storageNum = self._storageNum + 1
+ 			self._iconWidgetList[ colorId ] = self:createOrCacheIconWidget()
++			-- [FF7FS local preservation] the swatch image had no brush (only the tint was set), so the
++			-- palette showed nothing but the cursor: paint it with the engine's plain white texture
++			self._iconWidgetList[ colorId ]:setBrushFromTexture( self:ff7fsSwatchTexture(), false, "iconImage" )
+ 			self._iconWidgetList[ colorId ]:setIconColor( colorList[ colorId ].r, colorList[ colorId ].g, colorList[ colorId ].b )
+ 			self._iconWidgetList[ colorId ]:setIconSize( self._iconSize )
+ 			self._iconWidgetList[ colorId ]:setClickedHandler( clickedHandler, colorId )
+@@ -190,6 +193,18 @@
+ 	end
+ 
+ 	-----------------------------------------------------
++	-- ff7fsSwatchTexture
++	-----------------------------------------------------
++	function MyClass:ff7fsSwatchTexture()
++
++		if self._ff7fsSwatchTexture == nil then
++
++			self._ff7fsSwatchTexture = slua.loadObject( "/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture" )
++		end
++		return self._ff7fsSwatchTexture
++	end
++
++	-----------------------------------------------------
+ 	-- cacheIconList
+ 	-----------------------------------------------------
+ 	function MyClass:cacheIconList()
+@@ -199,6 +214,11 @@
+ 			table.insert( self._cacheIconWidgetList, value )
+ 			self._iconWidgetList[ key ]:setVisible( false )
+ 			self._iconWidgetList[ key ]:removeClickedHandler()
++			-- [FF7FS local preservation] detach cached widget from storagePanel so setupIconList never double-adds it
++			pcall( function()
++				local root = value:getRoot()
++				if root then root:RemoveFromParent() end
++			end )
+ 			self._iconWidgetList[ key ] = nil
+ 			self._uiRef[ "iconWidget_" .. self._storageNum ] = nil
+ 
+@@ -261,7 +281,14 @@
+ 	-----------------------------------------------------
+ 	function MyClass:setCursor( id )
+ 
+-		local position = self._iconWidgetList[ id ]:getPositionByCanvasPanelSlot()
++		-- [FF7FS local preservation] guard against missing id so layout/sortStorageHeight never aborts mid-setup
++		local widget = self._iconWidgetList[ id ]
++		if widget == nil then
++			self:setCursorPosition( self:getIconPosition( 1 ) )
++			return
++		end
++
++		local position = widget:getPositionByCanvasPanelSlot()
+ 
+ 		self:setCursorPosition( position )
+ 	end

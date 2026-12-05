@@ -1,0 +1,5 @@
+aiohttp>=3.9,<4.0
+msgpack>=1.0,<2.0
+cryptography>=42.0,<46.0
+Pillow>=10.0,<14.0
+astc-decomp-faster>=1.1,<2.0

@@ -1,0 +1,30 @@
+--- a/System/KeyConfig.lua
++++ b/System/KeyConfig.lua
+@@ -13,6 +13,27 @@
+ 	function MyClass.loadAndSetBattleKeyConfig( worldContext, playerController )
+ 
+ 		StKeyConfigLibrary.LoadAndSetBattleKeyConfig( worldContext, playerController )
++
++		-- [FF7FS local preservation] the emulator keyboard layout (emulador/launcher/keylayout) turns the
++		-- PC Left/Up arrows into PageUp/PageDown, because the UI's keyboard navigation swallowed held Left/Up keys
++		-- in battle; bind them to the camera like the official Left/Up (scale -1)
++		MyClass.ff7fsBindArrowCamera( playerController, "battle key config" )
++	end
++
++	-----------------------------------------------------
++	-- ff7fsBindArrowCamera
++	-- [FF7FS local preservation] camera on PageUp/PageDown (PC Left/Up arrows), scale -1 like the official Left/Up
++	-----------------------------------------------------
++	function MyClass.ff7fsBindArrowCamera( playerController, reason )
++
++		local ok, err = pcall( function()
++
++			StKeyConfigLibrary.UpdateAxisMapping( "TurnRate", "PageUp", -1.0, playerController )
++			StKeyConfigLibrary.UpdateAxisMapping( "LookUpRate", "PageDown", -1.0, playerController )
++			-- melee attack on X instead of the official ";" (keyboard binding only)
++			MyClass.UpdateActionMappingFromActionMapping( "MeleeAttack", "X", "None", playerController, UEDataStore.getWorldContext(), false )
++		end )
++		ff7fsLog( "keyboard bindings (" .. tostring( reason ) .. "): " .. ( ok and "ok" or tostring( err ) ) )
+ 	end
+ 
+ 	-----------------------------------------------------

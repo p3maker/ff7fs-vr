@@ -1,0 +1,44 @@
+--- a/Lobby/ChocoboFarm/ChocoboFarmStatusPresenter.lua
++++ b/Lobby/ChocoboFarm/ChocoboFarmStatusPresenter.lua
+@@ -235,7 +235,13 @@
+ 
+ 			if self._parameterAnimationTable[ i ].isUpdate then
+ 
+-				self:setParameterAnimationValues( i, dt )
++				-- [FF7FS local preservation] diagnostics: tick errors are not reported by the engine
++				local ok, err = pcall( self.setParameterAnimationValues, self, i, dt )
++				if not ok then
++
++					ff7fsReportLuaError( "ChocoboFarmStatus tick: " .. tostring( err ) )
++					self._parameterAnimationTable[ i ].isUpdate = false
++				end
+ 			end
+ 		end
+ 	end
+@@ -504,6 +510,14 @@
+ 		animationParameter.jump = lerp( beginParameter.jump, endParameter.jump, alpha )
+ 		animationParameter.hp = lerp( beginParameter.hp, endParameter.hp, alpha )
+ 
++		if not self._parameterAnimationTable[ parameterType ].isUpdate then
++
++			ff7fsLog( string.format( "ChocoboFarmStatus chart type=%s speed=%s/%s attack=%s stamina=%s jump=%s hp=%s",
++				tostring( parameterType ), tostring( animationParameter.speed ), tostring( maxParameter and maxParameter.speed ),
++				tostring( animationParameter.attack ), tostring( animationParameter.stamina ),
++				tostring( animationParameter.jump ), tostring( animationParameter.hp ) ) )
++		end
++
+ 		if parameterType == self.LOWER_PARAMETER then
+ 
+ 			self._chocoboFarmStatusView:setLowerParameter( animationParameter, maxParameter )
+@@ -511,6 +525,11 @@
+ 
+ 			self._chocoboFarmStatusView:setActuallyParameter( animationParameter, maxParameter )
+ 		end
++
++		if not self._parameterAnimationTable[ parameterType ].isUpdate then
++
++			self._chocoboFarmStatusView:ff7fsLogChartState()
++		end
+ 	end
+ 
+ return MyClass

@@ -1,0 +1,41 @@
+--- a/Lobby/Tutorial/TutorialPresenter.lua
++++ b/Lobby/Tutorial/TutorialPresenter.lua
+@@ -68,8 +68,17 @@
+ 	-----------------------------------------------------
+ 	function MyClass:tutorialMovie( param )
+ 
++		-- [FF7FS local preservation] Guard against duplicate playback and fix MediaPlayerWidget_WBP.background
++		-- (untextured ExImage renders invisible unless assigned WhiteSquareTexture).
++		if self._mediaPlayer ~= nil then
++			return
++		end
++
+ 		local mediaFileSource = StMediaPlayerUtility.GetMediaSource_BP( UEDataStore.getWorldContext(), Define.MovieName.OPENING )
+ 		self._mediaPlayer = StMediaPlayerUtility.CreateMediaPlayerWithFileMediaSource( UEDataStore.getWorldContext(), mediaFileSource, "", nil, true, true, true, FLinearColor( 1, 1, 1, 1 ), self.MOVIE_SKIP_BUTTON_FADE_IN_SEC )
++		if ff7fsFixMediaPlayerBackdrop then
++			ff7fsFixMediaPlayerBackdrop( self._mediaPlayer )
++		end
+ 		self._mediaPlayer.OnMediaStatusChanged:Add( handler( self, self.onMediaStatusChanged ) )
+ 	end
+ 
+@@ -108,6 +117,10 @@
+ 	-----------------------------------------------------
+ 	function MyClass:tutorialPlayerName( param )
+ 
++		-- [FF7FS local preservation] Ensure a new-game save always runs the playable tutorial mission
++		-- even if SEQUENTIAL_TUTORIAL_CLEARED was left true in device LocalStorage from an earlier run.
++		LocalStorage.setBooleanForKey( Define.LocalStorageTableName.MAIN, Define.LocalStorageKey.SEQUENTIAL_TUTORIAL_CLEARED, false )
++
+ 		if WindowManager.getInstance():getCurrentWindowName() ~= "CharacterCreatePage" then
+ 
+ 			local param = {}
+@@ -123,6 +136,9 @@
+ 	-- tutorialCharacterCreate
+ 	-----------------------------------------------------
+ 	function MyClass:tutorialCharacterCreate( param )
++
++		-- [FF7FS local preservation] Clear any stale tutorial completion flag when starting a new game.
++		LocalStorage.setBooleanForKey( Define.LocalStorageTableName.MAIN, Define.LocalStorageKey.SEQUENTIAL_TUTORIAL_CLEARED, false )
+ 
+ 		local param = {}
+ 		param.characterCreateType = Define.CharacterCreateType.CREATE

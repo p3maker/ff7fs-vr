@@ -1,0 +1,110 @@
+--- a/Lobby/Model/LobbyModel.lua
++++ b/Lobby/Model/LobbyModel.lua
+@@ -179,6 +179,14 @@
+ 
+ 		self:setFramerateDisableEpic( not data.enabled_fps )
+ 
++		-- [FF7FS local preservation] When starting a fresh _new-game.json save (tutorial_completed=false,
++		-- step <= 200), clear cached LocalStorage SEQUENTIAL_TUTORIAL_CLEARED so the Tutorial mission & opening movie replay.
++		if data.tutorial_completed == false and type( data.next_tutorial_step ) == "number" and data.next_tutorial_step <= 200 then
++			pcall( function()
++				LocalStorage.deleteForKey( Define.LocalStorageTableName.MAIN, Define.LocalStorageKey.SEQUENTIAL_TUTORIAL_CLEARED )
++			end )
++		end
++
+ 		self:updateSNSInviteURLSceheme()
+ 		self:updateSNSScoutURLScehema()
+ 		self:setPlayerData( StSystemLibrary.FilterPlatformProfanityWord( UEDataStore.getWorldContext(), data.name ) )
+@@ -786,6 +794,18 @@
+ 			end
+ 
+ 			return
++		end
++
++		-- [FF7FS local preservation] the saved appearance for the match, through the tutorial's official
++		-- path (SetLocalInitialBattleJoinData); the native patch makes the listen-server join read it.
++		-- It arrives here, before notification/matching/succeed starts the travel.
++		if type( data ) == "table" and type( data.player_data ) == "string" and #data.player_data > 1 then
++
++			local ok, err = pcall( StSystemLibrary.SetLocalInitialBattleJoinData, UEDataStore.getWorldContext(), data.player_data )
++			ff7fsLog( "[BattleJoin] player_data bytes=" .. #data.player_data .. " stored=" .. tostring( ok ) .. ( ok and "" or ( " " .. tostring( err ) ) ) )
++		else
++
++			ff7fsLog( "[BattleJoin] entry/register without player_data" )
+ 		end
+ 	end
+ 
+@@ -1908,9 +1928,20 @@
+ 	-----------------------------------------------------
+ 	function MyClass:setPartyAvatarInfo( playerId, avatarInfo )
+ 
+-		if playerId == tonumber( UEDataStore.getPlayerId() ) and avatarInfo.sex ~= nil then
+-
+-			ExtensionWidgetLibrary.SetGlobalSexType( avatarInfo.sex )
++		if playerId == tonumber( UEDataStore.getPlayerId() ) then
++			if avatarInfo.sex ~= nil then
++				ExtensionWidgetLibrary.SetGlobalSexType( avatarInfo.sex )
++			end
++			-- [FF7FS local preservation] Persist equipped Body Skin ID for BattleSystem Legend auto-transform
++			if avatarInfo.bodyItemId ~= nil then
++				pcall( function()
++					local f = io.open( "/data/user/0/com.square_enix.android_googleplay.ff7fsww/files/ff7fs_body_skin.txt", "w" )
++					if f then
++						f:write( tostring( math.floor( tonumber( avatarInfo.bodyItemId ) or 0 ) ) )
++						f:close()
++					end
++				end )
++			end
+ 		end
+ 
+ 		self._partyAvatarInfo[ playerId ] = avatarInfo
+@@ -3071,6 +3102,49 @@
+ 		self:sendEvent( "EVENT_setHomeBackgroundInfo", param )
+ 	end
+ 
++	-- [FF7FS local preservation] True once Solo or Trio rank reaches SOLDIER (rating_id >= 21 = SOLDIER: 3rd Class Lv.1)
++	function MyClass:ff7fsIsSoldierRank()
++
++		if self._ratingIds ~= nil then
++			for _, rid in pairs( self._ratingIds ) do
++				if ( tonumber( rid ) or 0 ) >= 21 then
++					return true
++				end
++			end
++		end
++		return false
++	end
++
++	-- [FF7FS local preservation] Official Home BGM item IDs paired with enabled LobbyHome backgrounds (SoundItemMaster)
++	MyClass.FF7FS_HOME_BG_BGM_ITEMS = {
++		[ 1 ]  = 101100000, -- Sortie
++		[ 13 ] = 101100030, -- The Holidays (Xmas 2)
++		[ 3 ]  = 101100031, -- New Year
++		[ 5 ]  = 101100035, -- Egg Hunter
++		[ 8 ]  = 101100038, -- Hot Summer Splash
++	}
++
++	-- [FF7FS local preservation] Switch Lobby 3D background (1..13) immediately in-place and
++	-- update Lobby BGM through the exact official ExtraBgmPresenter pipeline (no conflict with Barracks BGM)
++	function MyClass:ff7fsSwitchHomeBackground( nextBgId )
++
++		self:setHomeBackgroundData( nextBgId, {}, {} )
++		self:sendEvent( "EVENT_ff7fsSwitchHomeBackground", nextBgId )
++
++		local bgmItemId = self.FF7FS_HOME_BG_BGM_ITEMS[ nextBgId ]
++		if bgmItemId ~= nil then
++			pcall( function()
++				local bgmNameKey = MasterUtility.getSoundMasterKey( bgmItemId )
++				if bgmNameKey ~= nil and bgmNameKey ~= "" then
++					self:updateLobbyBgmNameKey( bgmNameKey )
++					SoundManager.getInstance():stopPlayingBgmEvent()
++					SoundManager.getInstance():resetAllBgmSuspension()
++					SoundManager.getInstance():playSound( bgmNameKey )
++				end
++			end )
++		end
++	end
++
+ 	-----------------------------------------------------
+ 	-- confirmedNewHomeBgItems
+ 	-----------------------------------------------------

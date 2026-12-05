@@ -1,0 +1,294 @@
+--- a/System/ConnectionManager.lua
++++ b/System/ConnectionManager.lua
+@@ -558,6 +558,16 @@
+ 			return
+ 		end
+ 
++		-- [FF7FS local preservation] Skip obsolete ad-tracking & age-confirmation popups (offline server has no ad networks)
++		if not LocalStorage.getBooleanForKey( Define.LocalStorageTableName.MAIN, Define.LocalStorageKey.IS_FIRST_AGREE_AGE_CONFIRMATION, false ) then
++			LocalStorage.setBooleanForKey( Define.LocalStorageTableName.MAIN, Define.LocalStorageKey.IS_FIRST_AGREE_AGE_CONFIRMATION, true )
++			LocalStorage.setBooleanForKey( Define.LocalStorageTableName.MAIN, Define.LocalStorageKey.AGREE_AGE_CONFIRMATION, true )
++		end
++		if not LocalStorage.getBooleanForKey( Define.LocalStorageTableName.MAIN, Define.LocalStorageKey.IS_FIRST_AGREE_PERSONAL_SHARE, false ) then
++			LocalStorage.setBooleanForKey( Define.LocalStorageTableName.MAIN, Define.LocalStorageKey.IS_FIRST_AGREE_PERSONAL_SHARE, true )
++			LocalStorage.setBooleanForKey( Define.LocalStorageTableName.MAIN, Define.LocalStorageKey.AGREE_PERSONAL_SHARE, false )
++		end
++
+ 		if not LocalStorage.getBooleanForKey( Define.LocalStorageTableName.MAIN, Define.LocalStorageKey.IS_FIRST_AGREE_AGE_CONFIRMATION, false )
+ 			and CommonUtility.getAppRegion() == EStAppRegion.STAND_N
+ 			and ( AppsFlyerUtility.getAttStatus() == EAttStatus.NOT_WORKED or AppsFlyerUtility.getAttStatus() == EAttStatus.AUTHORIZED ) then
+@@ -691,6 +701,20 @@
+ 
+ 			data.UUID = self._uuid
+ 			data.deviceType = deviceType
++		end
++
++		-- [FF7FS local preservation] Optional Zomboid-style personal server password & account profile (mp_client.json)
++		local mpCfg = self:ff7fsLoadMpClientConfig()
++		if mpCfg ~= nil then
++			if mpCfg.server_password ~= nil and mpCfg.server_password ~= "" then
++				data.serverPassword = tostring( mpCfg.server_password )
++			end
++			if mpCfg.account_name ~= nil and mpCfg.account_name ~= "" then
++				data.accountName = tostring( mpCfg.account_name )
++			end
++			if mpCfg.account_password ~= nil and mpCfg.account_password ~= "" then
++				data.accountPassword = tostring( mpCfg.account_password )
++			end
+ 		end
+ 
+ 		local body = rxiJson.encode(data)
+@@ -1388,6 +1412,15 @@
+ 	function MyClass:onSocketDataReceived( packetPath, data )
+ 		print( "onSocketDataReceived", packetPath, data )
+ 
++		-- [FF7FS local preservation] Route multiplayer chat pushes directly to XmppChatManager
++		if packetPath == "notification/mp/chat" then
++			local ok, jsonData = pcall( rxiJson.decode, data )
++			if ok and jsonData and XmppChatManager ~= nil then
++				XmppChatManager.getInstance():onServerChatPush( jsonData )
++			end
++			return
++		end
++
+ 		--TODO:Change Define to packetPath
+ 		local packetName = self._pathToPacketNameMap[ packetPath ]
+ 		if packetName then
+@@ -1412,9 +1445,10 @@
+ 	-----------------------------------------------------
+ 	function MyClass:packetHandler( path, method )
+ 
+-		return function( ... )
+-			return method( self, path, ... )
+-		end
++		-- [FF7FS local preservation] route through handler() so packet callback errors are reported
++		return handler( self, function( obj, ... )
++			return method( obj, path, ... )
++		end )
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -1552,28 +1586,63 @@
+ 	end
+ 
+ 	-----------------------------------------------------
++	-- [FF7FS local preservation] Load optional personal multiplayer config (mp_client.json)
++	-----------------------------------------------------
++	function MyClass:ff7fsLoadMpClientConfig()
++		local paths = {
++			"/sdcard/Android/data/com.square_enix.android_googleplay.ff7fsww/files/mp_client.json",
++			"/data/data/com.square_enix.android_googleplay.ff7fsww/files/mp_client.json",
++		}
++		for _, p in ipairs( paths ) do
++			local f = io.open( p, "r" )
++			if f then
++				local raw = f:read( "*a" )
++				f:close()
++				if raw and raw ~= "" then
++					local ok, cfg = pcall( rxiJson.decode, raw )
++					if ok and type( cfg ) == "table" then
++						return cfg
++					end
++				end
++			end
++		end
++		return nil
++	end
++
++	-----------------------------------------------------
+ 	-- getEntryUrl
+ 	-----------------------------------------------------
+ 	function MyClass:getEntryUrl()
+ 
+-		if self._redirectURL then
+-
+-			return self._redirectURL
+-		end
+-
+-		local entryUrl = DebugDataStore.getDebugEntryUrl()
+-
+-		if entryUrl then
+-
+-			return entryUrl
+-		end
+-
+-		if Config.CONNECT_SERVER_LIST[Config.CONNECT_SERVER].entryUrl ~= "" then
+-
+-			return Config.CONNECT_SERVER_LIST[Config.CONNECT_SERVER].entryUrl
+-		end
+-
+-		return StSystemLibrary.GetHttpEndPointBaseURL( UEDataStore.getWorldContext() )
++		-- [FF7FS local preservation] Optional personal multiplayer server override (mp_client.json)
++		local mpCfg = self:ff7fsLoadMpClientConfig()
++		if mpCfg ~= nil and type( mpCfg.server_url ) == "string" and mpCfg.server_url ~= "" then
++			if ff7fsLog then ff7fsLog( "[QuestNet] entryUrl=" .. mpCfg.server_url .. " (from mp_client.json)" ) end
++			return mpCfg.server_url
++		end
++
++		-- [FF7FS local preservation - Quest 3 / non-root] Route directly to local HTTP server
++		-- (via adb reverse 127.0.0.1:18081 or LAN IP from ff7fs_server_url.txt) without root/DNS/CA.
++		local urlPaths = {
++			"/sdcard/Android/data/com.square_enix.android_googleplay.ff7fsww/files/ff7fs_server_url.txt",
++			"/data/data/com.square_enix.android_googleplay.ff7fsww/files/ff7fs_server_url.txt",
++		}
++		for _, path in ipairs( urlPaths ) do
++			local f = io.open( path, "r" )
++			if f then
++				local line = f:read( "*l" )
++				f:close()
++				if line then
++					line = string.gsub( line, "^%s*(.-)%s*$", "%1" )
++					if line ~= "" then
++						if ff7fsLog then ff7fsLog( "[QuestNet] entryUrl=" .. line .. " (from " .. path .. ")" ) end
++						return line
++					end
++				end
++			end
++		end
++		if ff7fsLog then ff7fsLog( "[QuestNet] entryUrl=http://127.0.0.1:18081 (default)" ) end
++		return "http://127.0.0.1:18081"
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -1645,6 +1714,10 @@
+ 	-----------------------------------------------------
+ 	function MyClass:travelFailed( errorCode, errorString )
+ 
++		-- [FF7FS local preservation] Log exact UE4 travel failure locally and to multiplayer server
++		local msg = "code=" .. tostring( errorCode ) .. " msg=" .. tostring( errorString )
++		pcall( ff7fsLog, "[NetFail] TRAVEL " .. msg )
++		pcall( self.sendDiagLog, self, "NetFail.TRAVEL", msg )
+ 		SceneManager.getInstance():saveTravelOrNetworkErrorData( self.ErrorType.TRAVEL, errorCode, errorString )
+ 	end
+ 
+@@ -1653,7 +1726,130 @@
+ 	-----------------------------------------------------
+ 	function MyClass:networkFailed( errorCode, errorString )
+ 
++		-- [FF7FS local preservation] Log exact UE4 network failure locally and to multiplayer server
++		local msg = "code=" .. tostring( errorCode ) .. " msg=" .. tostring( errorString )
++		pcall( ff7fsLog, "[NetFail] NETWORK " .. msg )
++		pcall( self.sendDiagLog, self, "NetFail.NETWORK", msg )
+ 		SceneManager.getInstance():saveTravelOrNetworkErrorData( self.ErrorType.NETWORK, errorCode, errorString )
++	end
++
++	-----------------------------------------------------
++	-- [FF7FS local preservation] _postMpJson (HTTP JSON to local server with :Activate() and optional callback)
++	-----------------------------------------------------
++	function MyClass:_postMpJson( endpoint, payload, tag, onResult )
++
++		local lobbyUrl = self._lobbyUrl or ( self.getEntryUrl and self:getEntryUrl() ) or ""
++		if lobbyUrl == "" then
++			if onResult then pcall( onResult, false, nil ) end
++			return
++		end
++		local base = string.gsub( lobbyUrl, "/+$", "" )
++		local body = rxiJson.encode( payload or {} )
++		local ok, err = pcall( function()
++			local worldContext = UEDataStore.getWorldContext()
++			local playerController = UEDataStore.getPlayerController()
++			local header = nil
++			pcall( function()
++				header = StHttpHeader.Create( EStHeaderContentType.Text or 0 )
++				if header ~= nil and header.AddSessionHttpHeader ~= nil then
++					header:AddSessionHttpHeader( playerController, base )
++				end
++			end )
++			local proxy = StHttpRequestCallbackProxy.PostRequest( worldContext, base, endpoint, body, header )
++			if proxy == nil then
++				if onResult then pcall( onResult, false, nil ) end
++				return
++			end
++			self._mpPendingProxies = self._mpPendingProxies or {}
++			local tok = tostring( proxy )
++			self._mpPendingProxies[ tok ] = proxy
++			proxy.OnSuccess:Add( handler( self, function( _, responceCode, resultState, resultData )
++				if self._mpPendingProxies then self._mpPendingProxies[ tok ] = nil end
++				if onResult ~= nil then
++					local okDec, parsed = pcall( function()
++						if resultData == nil then return nil end
++						local rawStr = ( self.byteToString ~= nil ) and self:byteToString( resultData ) or tostring( resultData )
++						return rxiJson.decode( rawStr )
++					end )
++					pcall( onResult, okDec and ( parsed ~= nil ), parsed )
++				end
++			end ) )
++			proxy.OnFailure:Add( handler( self, function( _, code )
++				if self._mpPendingProxies then self._mpPendingProxies[ tok ] = nil end
++				pcall( ff7fsLog, "[" .. tostring( tag or "MP" ) .. "] POST " .. endpoint .. " failed code=" .. tostring( code ) )
++				if onResult ~= nil then pcall( onResult, false, nil ) end
++			end ) )
++			proxy:Activate()
++		end )
++		if not ok then
++			pcall( ff7fsLog, "[" .. tostring( tag or "MP" ) .. "] POST " .. endpoint .. " pcall err=" .. tostring( err ) )
++			if onResult ~= nil then pcall( onResult, false, nil ) end
++		end
++	end
++
++	-----------------------------------------------------
++	-- [FF7FS local preservation] fetchUserSettings (sync settings.ini over HTTP for PC & Quest 3 Wi-Fi)
++	-----------------------------------------------------
++	function MyClass:fetchUserSettings( onResult )
++
++		self:_postMpJson( "/mp/settings", {
++			player_id = tonumber( UEDataStore.getPlayerId() ) or 0,
++		}, "Settings", onResult )
++	end
++
++	-----------------------------------------------------
++	-- [FF7FS local preservation] sendDiagLog
++	-----------------------------------------------------
++	function MyClass:sendDiagLog( tag, msg )
++
++		self:_postMpJson( "/mp/diag/log", {
++			player_id = tonumber( UEDataStore.getPlayerId() ) or 0,
++			tag = tostring( tag or "DIAG" ),
++			msg = tostring( msg or "" ),
++		}, "Diag" )
++	end
++
++	-----------------------------------------------------
++	-- [FF7FS local preservation] sendTelemetry (structured Laya match flight recorder)
++	-----------------------------------------------------
++	function MyClass:sendTelemetry( payload )
++
++		if type( payload ) ~= "table" then return end
++		payload.player_id = tonumber( UEDataStore.getPlayerId() ) or 0
++		self:_postMpJson( "/mp/telemetry", payload, "Tele" )
++	end
++
++	-----------------------------------------------------
++	-- [FF7FS local preservation] requestAiDecision (Laya CPU brain on local server)
++	-----------------------------------------------------
++	function MyClass:requestAiDecision( payload, onResult )
++
++		local body = payload or {}
++		body.player_id = tonumber( UEDataStore.getPlayerId() ) or 0
++		self:_postMpJson( "/mp/ai/decide", body, "LayaAI", onResult )
++	end
++
++	-----------------------------------------------------
++	-- [FF7FS local preservation] notifyMatchHostReady
++	-- Also arms the next joining guest's unique skin/avatar JSON on the ListenServer host!
++	-----------------------------------------------------
++	function MyClass:notifyMatchHostReady()
++
++		local myPid = tonumber( UEDataStore.getPlayerId() ) or 0
++		pcall( ff7fsLog, "[MatchHost] sending host_ready (pid=" .. tostring( myPid ) .. ")" )
++		self:_postMpJson( "/mp/match/host_ready", {
++			player_id = myPid,
++		}, "MatchHost", function( ok, parsed )
++			if ok and type( parsed ) == "table" and type( parsed.next_guest_player_data ) == "string" and #parsed.next_guest_player_data > 1 then
++				local gpid = tonumber( parsed.next_guest_id ) or 0
++				local okSet, errSet = pcall( StSystemLibrary.SetLocalInitialBattleJoinData, UEDataStore.getWorldContext(), parsed.next_guest_player_data )
++				pcall( ff7fsLog, "[MatchHost] armed guest skin pid=" .. tostring( gpid ) .. " bytes=" .. tostring( #parsed.next_guest_player_data ) .. " ok=" .. tostring( okSet ) .. ( okSet and "" or ( " " .. tostring( errSet ) ) ) )
++				self:_postMpJson( "/mp/match/guest_armed", {
++					host_id = myPid,
++					guest_id = gpid,
++				}, "GuestArmed" )
++			end
++		end )
+ 	end
+ 
+ 	-----------------------------------------------------

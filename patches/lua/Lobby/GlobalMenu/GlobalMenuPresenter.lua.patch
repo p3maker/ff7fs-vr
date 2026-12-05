@@ -1,0 +1,81 @@
+--- a/Lobby/GlobalMenu/GlobalMenuPresenter.lua
++++ b/Lobby/GlobalMenu/GlobalMenuPresenter.lua
+@@ -207,18 +207,8 @@
+ 	-----------------------------------------------------
+ 	function MyClass:onShopButton()
+ 
+-		if self._globalMenuView._previousSelectedButtonIndex == Define.GlobalMenuState.SHOP
+-		or WindowManager.getInstance():isRunnning()
+-		or LoadingSystem.getInstance():isLoading() then
+-
+-			return
+-		end
+-
+-		SoundManager.getInstance():sendEvent( "SE_UI_General_GlobalMenu" )
+-
+-
+-		local shopTopInfo = self._lobbyModel._shopTopInfo
+-		self._lobbyModel:openPageByDestinationType( shopTopInfo.destinationType, nil, shopTopInfo.gachaId )
++		-- [FF7FS local preservation] Shop tab is hidden (all items already unlocked locally)
++		return
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -450,6 +440,18 @@
+ 		self._globalMenuView:setSeasonLevelText( level )
+ 	end
+ 
++	-----------------------------------------------------
++	-- EVENT_setSeasonId
++	-- [FF7FS local preservation] Update GlobalMenu Season Pass badge whenever season loads or changes
++	-----------------------------------------------------
++	function MyClass:EVENT_setSeasonId( seasonId )
++
++		if self._globalMenuView ~= nil and self._globalMenuView.ff7fsSetSeasonButtonImage ~= nil then
++
++			self._globalMenuView:ff7fsSetSeasonButtonImage( seasonId )
++		end
++	end
++
+ --==============================================================================================
+ -- helper
+ --==============================================================================================
+@@ -537,6 +539,12 @@
+ 
+ 		local displayDataList = {}
+ 		for index, itemId in ipairs( itemIdList ) do
++
++			-- [FF7FS local preservation] Gil and Shinra Credits are unlimited here, so their counters are hidden
++			if itemId == Define.ResourceItemType.GEM or itemId == Define.ResourceItemType.GIL then
++
++				goto continue
++			end
+ 
+ 			local quantity = self._resourcesModel:getReosuceByItemId( itemId )
+ 
+@@ -547,6 +555,8 @@
+ 			}
+ 
+ 			table.insert( displayDataList, data )
++
++			::continue::
+ 		end
+ 
+ 		table.sort( displayDataList, self.sortGlobalMenuResourceList )
+@@ -597,6 +607,16 @@
+ 		end
+ 
+ 		local index = selectIndex + moveNum
++
++		-- [FF7FS local preservation] skip hidden Shop tab when cycling with LB/RB
++		if index == Define.GlobalMenuState.SHOP then
++
++			if moveNum > 0 then
++				index = Define.GlobalMenuState.BATTLE_PASS
++			else
++				index = Define.GlobalMenuState.JOB
++			end
++		end
+ 
+ 		if index > Define.GlobalMenuState.SHOP then
+ 

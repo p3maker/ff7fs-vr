@@ -1,0 +1,76 @@
+--- a/Lobby/ChocoboFarm/ChocoboFarmMenuPresenter.lua
++++ b/Lobby/ChocoboFarm/ChocoboFarmMenuPresenter.lua
+@@ -167,6 +167,8 @@
+ 	-----------------------------------------------------
+ 	function MyClass:onClickedHomeButton()
+ 
++		self:ff7fsLogMenuState( "homeButton" )	-- [FF7FS local preservation]
++
+ 		if not self:checkEnableMenuButton() then
+ 
+ 			return
+@@ -259,6 +261,9 @@
+ 	-----------------------------------------------------
+ 	function MyClass:onClickedBackLobbyButton()
+ 
++		-- [FF7FS local preservation] diagnostics: the lobby button sometimes did nothing
++		self:ff7fsLogMenuState( "lobbyButton" )
++
+ 		if not self:checkEnableMenuButton() then
+ 
+ 			return
+@@ -266,9 +271,20 @@
+ 
+ 		if self:isExcuteCapture() then
+ 
+-			self._isBackToRoot = true
+-			self._chocoboFarmModel:captureChocoboIcon()
+-			return
++			-- [FF7FS local preservation] the icon capture waits for mesh load callbacks; when it
++			-- stalls, the next click leaves without the new icon instead of doing nothing forever
++			if self._ff7fsCaptureRequestedAt and os.time() - self._ff7fsCaptureRequestedAt >= 3 then
++
++				ff7fsLog( "ChocoboFarmMenu icon capture stalled, leaving without it" )
++				self._chocoboFarmModel._changedChocoboId = {}
++				self._isBackToRoot = false
++			else
++
++				self._ff7fsCaptureRequestedAt = self._ff7fsCaptureRequestedAt or os.time()
++				self._isBackToRoot = true
++				self._chocoboFarmModel:captureChocoboIcon()
++				return
++			end
+ 		end
+ 
+ 		self._chocoboFarmModel:setIsStopSendEvent( true )
+@@ -350,6 +366,30 @@
+ 		end
+ 
+ 		return false
++	end
++
++	-----------------------------------------------------
++	-- ff7fsLogMenuState
++	-- [FF7FS local preservation] diagnostics for the menu buttons
++	-----------------------------------------------------
++	function MyClass:ff7fsLogMenuState( button )
++
++		pcall( function()
++
++			local windowManager = WindowManager.getInstance()
++			local pending = {}
++			for _, commands in ipairs( windowManager._commandList or {} ) do
++
++				for _, command in ipairs( commands ) do
++
++					pending[ #pending + 1 ] = tostring( command.window and command.window.__cname )
++				end
++			end
++			ff7fsLog( string.format( "ChocoboFarmMenu %s: menuState=%s running=%s commands=[%s] loading=%s picture=%s changed=%d",
++				button, tostring( self._chocoboFarmModel._chocoboFarmMenuState ), tostring( windowManager:isRunnning() ),
++				table.concat( pending, "," ), tostring( LoadingSystem.getInstance():isLoading() ),
++				tostring( self._chocoboFarmModel:isTakePictureMode() ), table.nums( self._chocoboFarmModel._changedChocoboId or {} ) ) )
++		end )
+ 	end
+ 
+ 	-----------------------------------------------------

@@ -1,0 +1,24 @@
+# Normalize line endings safely across platforms
+* text=auto eol=lf
+
+# Windows batch and PowerShell scripts MUST stay CRLF (PowerShell 5.1 / cmd.exe)
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Game Lua scripts & unified Lua patches MUST preserve CRLF to match UE4 1.0.28 originals
+patches/lua/** text eol=crlf
+mods/lua/** text eol=crlf
+
+# Config files read by UE4 on Android/Windows
+*.ini text eol=crlf
+
+# Python, Markdown, JSON, YAML, C# use LF
+*.py text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.cs text eol=lf
+*.kl text eol=lf
+*.idc text eol=lf

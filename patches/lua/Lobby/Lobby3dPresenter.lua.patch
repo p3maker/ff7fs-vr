@@ -1,0 +1,68 @@
+--- a/Lobby/Lobby3dPresenter.lua
++++ b/Lobby/Lobby3dPresenter.lua
+@@ -93,6 +93,44 @@
+ 			self:setupActor( self._lobbyModel._partyPlayerInfoList )
+ 			self:setupChocoboActor( self._lobbyModel._partyPlayerInfoList )
+ 			self:setupCamera()
++		end
++	end
++
++	-- [FF7FS local preservation] Dispose all character and Chocobo actors before swapping LobbyHome
++	-- so Chocobo (LobbyHome_5), emotes/animInstances, and actor transforms never bleed into other scenes.
++	function MyClass:ff7fsClearActorsForBgSwitch()
++
++		if self._chocoboActors ~= nil then
++			local cids = {}
++			for pid, _ in pairs( self._chocoboActors ) do
++				cids[ #cids + 1 ] = pid
++			end
++			for _, pid in ipairs( cids ) do
++				pcall( function() self:deleteChocoboActor( pid ) end )
++			end
++			self._chocoboActors = {}
++		end
++
++		if self._actors ~= nil then
++			local pids = {}
++			for pid, _ in pairs( self._actors ) do
++				pids[ #pids + 1 ] = pid
++			end
++			for _, pid in ipairs( pids ) do
++				pcall( function() self:deleteActor( pid ) end )
++			end
++			self._actors = {}
++		end
++
++		self._actorSlotList = {}
++	end
++
++	-- [FF7FS local preservation] Reload Lobby 3D background level on scenery-button click (fully isolated)
++	function MyClass:EVENT_ff7fsSwitchHomeBackground( nextBgId )
++
++		self:ff7fsClearActorsForBgSwitch()
++		if self._lobbyLevel ~= nil and self._lobbyLevel.ff7fsReloadBackground ~= nil then
++			self._lobbyLevel:ff7fsReloadBackground( nextBgId, self._lobbyModel._homeBgUnlockItemIds or {} )
+ 		end
+ 	end
+ 
+@@ -437,10 +475,18 @@
+ 	function MyClass:setupCamera()
+ 
+ 		local data = self._lobbyLevel:getCameraTargetPointData()
+-
+-		self._cameraActor:setActorLocation( data.location )
++		if data == nil then
++			return
++		end
++
++		-- [FF7FS local preservation] Apply exact absolute camera transform + FOV + ViewTarget per scene
++		self._cameraActor:setActorLocation( data.location, false, true )
+ 		self._cameraActor:setActorRotation( data.rotation )
+ 		self._cameraActor:setFieldOfView( data.fov )
++		pcall( function() self._cameraActor:setViewTargetWithBlend( 0 ) end )
++
++		-- [FF7FS local preservation] Ensure Lobby/Menus always stay in 2D Cinema mode (no 6DoF)
++		if ff7fsSetVrBattleMode then ff7fsSetVrBattleMode( false ) end
+ 
+ 		print("lobby camera")
+ 	end
