@@ -68,10 +68,12 @@ the game's private `files/ff7fs/userdata/`.
 The **FF7FS VR Setup** app (`quest_prep/`) builds and installs the game on the headset itself, with no PC
 and no download:
 
-1. Install FF7FS VR Setup. Until it is published on SideQuest, build it with
+1. Install FF7FS VR Setup from its SideQuest listing, *FF7 The First Soldier VR*, or build it with
    `.\runtime\python\python.exe quest_prep\build_prep_app.py` (after step 3 above) and install
    `build\prep\ff7fsvr.apk`.
-2. Copy `ff7fs-1.0.28-dlc.zip` into the `FF7FS` folder of the headset's storage.
+2. Copy `ff7fs-1.0.28-dlc.zip` into the `FF7FS` folder of the headset's storage. A NoxPlayer backup
+   (`.npbk`) of your own 64-bit install works too, in its place: the app reads the game and the DLC
+   straight from it, without making the zip. Keep it there: a later rebuild reads it again.
 3. Open the app, allow access to all files and installing apps, and press **Build and install the game**.
    It takes a few minutes; the first run also copies the DLC (about 3 GB).
 
@@ -98,7 +100,6 @@ What works:
 - `settings.ini` for graphics, Laya and gameplay options, built into the APK and applied on every deploy.
 
 Limitations:
-- FF7FS VR Setup is not on SideQuest yet: today a Windows PC builds the app (or the game) once.
 - No online multiplayer over the internet.
 - Post-match reward amounts (XP, Gil, Moogle Medals, Season Pass stars) are **estimates**: the original
   formulas ran on the official server and were not preserved. Other reconstructed data is marked as

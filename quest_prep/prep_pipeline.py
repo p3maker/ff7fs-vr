@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the game for the Meta Quest on the headset, from the user's zip (SPEC-VR phase 4).
+"""Build the game for the Meta Quest on the headset, from the user's zip or NoxPlayer backup (SPEC-VR phase 4).
 
 Runs inside the prep app (io.github.p3maker.ff7fsvr), in its embedded CPython (PrepBridge.java,
 quest_prep/app/jni/ff7fs_prep.c). It is bootstrap/build_quest.py with the Quest replacements:
@@ -15,8 +15,12 @@ quest_prep/app/jni/ff7fs_prep.c). It is bootstrap/build_quest.py with the Quest 
   dlc         the 35 DLC paks are copied into the game's OBB folder; the in-game host links
               them into files/PersistentDownloadDir/ (quest_host/ff7fs_host.c)
 
-    prep_pipeline.py --apk <prep app APK> --zip <user zip> [--obb <game OBB dir>]
+    prep_pipeline.py --apk <prep app APK> --zip <user zip or .npbk> [--obb <game OBB dir>]
                      [--full] [--debuggable] [--settings <settings.ini>]
+
+A NoxPlayer backup (.npbk, or its extracted .vmdk; bootstrap/nox_backup.py) is read without making the
+4 GB zip: the XAPK is written into build/cache/ and the DLC is copied straight into the OBB folder
+(--obb is then required), and the build reads the DLC paks from there.
 
 --full also writes the obbassets split (first install, or an install signed by another key);
 an update keeps the installed one. Output: build/prep/apks/*.unsigned.apk and
@@ -54,6 +58,9 @@ LIB_DIR = "lib/arm64-v8a/"
 GAME_LIBS = ("libopenxr_loader.so", "libff7fs_openxr.so", "libff7fs_host.so")
 DLC_PREFIX = "PersistentDownloadDir/"
 STAGES = ("Game files", "Catalog and paks", "In-game server", "Game APK", "DLC")
+BACKUP_SUFFIXES = (".npbk", ".vmdk")
+XAPK_MEMBER = "ff7fs-1.0.28.xapk"
+XAPK_MTIME = 1640995200  # 2022-01-01: a fixed date, so the stage stamps survive rewriting the XAPK
 PREVIEW_DIR: Path | None = None  # --preview-dir: PNG copies of the Season atlases the app draws
 
 
@@ -146,11 +153,38 @@ def copy_dlc(zip_path: Path, obb: Path) -> dict:
     return {"files": len(infos), "kept": kept, "bytes": total}
 
 
+def from_backup(backup: Path, obb: Path) -> dict:
+    """The game files of a NoxPlayer backup: the XAPK into build/cache/, the DLC into the OBB folder.
+    Points the shared build at both (FF7FS_XAPK, FF7FS_DLC_ZIP as a folder)."""
+    from bootstrap.nox_backup import NoxBackup
+    with NoxBackup(backup) as nb:
+        xapk = ROOT / "build" / "cache" / XAPK_MEMBER
+        progress(0, f"writing {XAPK_MEMBER} from the backup")
+        nb.write_xapk(xapk)
+        os.utime(xapk, (XAPK_MTIME, XAPK_MTIME))
+        last = 0.0
+
+        def copied(done: int, total: int) -> None:
+            nonlocal last
+            if time.monotonic() - last > 1.0:
+                last = time.monotonic()
+                progress(0, f"copying the DLC from the backup: {done >> 20} / {total >> 20} MB")
+
+        progress(0, "copying the DLC from the backup")
+        dlc = nb.copy_dlc(obb, copied)
+    share_with_game(obb / DLC_PREFIX.rstrip("/"))
+    os.environ["FF7FS_XAPK"] = str(xapk)
+    os.environ["FF7FS_DLC_ZIP"] = str(obb)
+    return dlc
+
+
 def share_with_game(top: Path) -> None:
     """Let the game read what this app wrote. The files belong to the app's uid (mode 0660), the
     game runs as another uid and could not enter the folders. Only the game reaches them: its OBB
     folder (owned by the game, mode 2770) closes the way to every other app. What the game owns
     (e.g. PersistentDownloadDir/ itself) it reads already, and only its owner may change it."""
+    if not hasattr(os, "getuid"):  # a check on the Windows PC: no uids there
+        return
     me = os.getuid()
 
     def share(path: str, mode: int) -> None:
@@ -166,6 +200,9 @@ def share_with_game(top: Path) -> None:
 def run(prep_apk_path: Path, zip_path: Path, obb: Path | None, full: bool, debuggable: bool,
         settings: Path | None) -> dict:
     t0 = time.monotonic()
+    backup = zip_path.suffix.lower() in BACKUP_SUFFIXES
+    if backup and obb is None:
+        raise ValueError("A NoxPlayer backup needs --obb: the DLC is copied there and read from there")
     os.environ["FF7FS_DLC_ZIP"] = str(zip_path)
     if settings is not None:
         shutil.copy2(settings, ROOT / "settings.ini")
@@ -174,6 +211,7 @@ def run(prep_apk_path: Path, zip_path: Path, obb: Path | None, full: bool, debug
         build_season_art_pak.SEASON_RENDERER = season_renderer
 
     progress(0, f"reading {zip_path.name}")
+    dlc = from_backup(zip_path, obb) if backup else None
     from bootstrap import build_quest
     from bootstrap.extract_keys import find_xapk
     xapk = find_xapk()
@@ -202,8 +240,7 @@ def run(prep_apk_path: Path, zip_path: Path, obb: Path | None, full: bool, debug
                                 debuggable=debuggable, names=names)
     shutil.rmtree(work, ignore_errors=True)
 
-    dlc = None
-    if obb is not None:
+    if obb is not None and not backup:
         progress(4, f"copying into {obb}")
         dlc = copy_dlc(zip_path, obb)
 
@@ -226,7 +263,8 @@ def run(prep_apk_path: Path, zip_path: Path, obb: Path | None, full: bool, debug
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--apk", type=Path, required=True, help="The prep app's own APK (built libraries, python base)")
-    parser.add_argument("--zip", type=Path, required=True, help="The user's ff7fs-1.0.28-dlc.zip")
+    parser.add_argument("--zip", type=Path, required=True,
+                        help="The user's ff7fs-1.0.28-dlc.zip, or a NoxPlayer backup (.npbk/.vmdk) of their install")
     parser.add_argument("--obb", type=Path, help="The game's OBB folder (copy the DLC there)")
     parser.add_argument("--full", action="store_true", help="Also write the obbassets split")
     parser.add_argument("--debuggable", action="store_true", help="android:debuggable, as the PC build")

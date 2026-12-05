@@ -119,7 +119,10 @@ Flow (`MainActivity`):
 1. Permissions: all files access and installing apps. Android opens another app's OBB folder only to a
    process started after the install permission was granted, so the app restarts once
    (`RestartActivity`).
-2. The zip: `FF7FS/ff7fs-1.0.28-dlc.zip`.
+2. The game files: `FF7FS/ff7fs-1.0.28-dlc.zip`, or a NoxPlayer backup (`.npbk`, or its extracted
+   `.vmdk`). A backup is read with `bootstrap/nox_backup.py` (`NoxBackup`) without making the zip: the
+   XAPK is written into `build/cache/` and the DLC copied straight into the OBB folder (step 5), and the
+   build reads the DLC paks from there (`FF7FS_DLC_ZIP` may name a folder laid out as the zip).
 3. The game's signing key: `files/keys/game.p12`, imported from a `.p12` in `FF7FS/` (e.g. the keystore of
    a PC build) or generated once, with a copy in `FF7FS/ff7fs-game-key.p12`. Android updates an installed
    app only with the key that signed it; a game signed by another key must be uninstalled by the user.
@@ -127,8 +130,9 @@ Flow (`MainActivity`):
    module reaches Java for DexTool and the Season art): stages 1–3 of section 3, `mods.tar`, `python.tar`
    (the base carried in the app + the catalog built on the headset), the `libUE4.so` patches and the splits
    (`game_apks.py`), without `debuggable`.
-5. The DLC (`PersistentDownloadDir/` of the zip) is copied into `Android/obb/<game>/` (resumable) and made
-   readable by the game, which runs under another uid.
+5. The DLC (`PersistentDownloadDir/` of the zip or the backup) is copied into `Android/obb/<game>/`
+   (resumable) and made readable by the game, which runs under another uid. From a backup this happens
+   first, in step 4.
 6. Signed with apksig and installed: an update keeps the installed `obbassets` split
    (`MODE_INHERIT_EXISTING`); a first install also writes and signs it.
 

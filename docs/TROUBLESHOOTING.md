@@ -8,7 +8,8 @@
 [game/README.md](../game/README.md).
 
 A NoxPlayer backup (`.npbk`) of your own install also works. It must come from a 64-bit Nox instance
-(Android 9); if the `.npbk` is compressed, extract its `*-disk2.vmdk` into `game/` with 7-Zip.
+(Android 9); if the `.npbk` is compressed, extract its `*-disk2.vmdk` with 7-Zip and use it in place
+of the backup.
 
 ## 2. `adb` finds no headset, or the connection keeps dropping
 

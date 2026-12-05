@@ -115,11 +115,18 @@ def open_dlc_pak(
     """Open a named DLC .pak directly from game/ff7fs-1.0.28-dlc.zip without disk extraction.
 
     Uses a zero-copy SubFile window when ZIP_STORED, or an in-memory BytesIO when ZIP_DEFLATED.
+    `dlc_zip` may also be a folder laid out as the archive (see extract_keys.find_dlc_zip).
     Returns None if `pak_filename` is not present inside the DLC archive.
     """
     zpath = Path(dlc_zip) if dlc_zip is not None else find_dlc_zip()
     if key is None:
         key = get_keys().pak_key
+
+    if zpath.is_dir():
+        found = sorted(zpath.rglob(pak_filename))
+        if not found:
+            return None
+        return Pak(found[0], key=key, name=f"{zpath.name}/{pak_filename}")
 
     with zipfile.ZipFile(zpath, "r") as z:
         member = next((n for n in z.namelist() if n.endswith("/" + pak_filename) or n == pak_filename), None)

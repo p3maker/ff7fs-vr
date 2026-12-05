@@ -86,11 +86,14 @@ def find_dlc_zip(root: Path = ROOT) -> Path:
 
     Fallback: if game/ holds only a NoxPlayer backup (*.npbk, or its extracted *.vmdk) of the user's
     own install, convert it once into game/ff7fs-1.0.28-dlc.zip (bootstrap/nox_backup.py).
+
+    FF7FS_DLC_ZIP may also name a folder laid out as the archive (PersistentDownloadDir/...): the Quest
+    prep app copies the DLC there from a NoxPlayer backup and builds from it, without the archive.
     """
     env_override = os.environ.get("FF7FS_DLC_ZIP")
     if env_override:
         p = Path(env_override)
-        if p.is_file():
+        if p.is_file() or p.is_dir():
             return p
     game_dir = root / "game"
     candidate = game_dir / "ff7fs-1.0.28-dlc.zip"
@@ -111,8 +114,14 @@ def find_dlc_zip(root: Path = ROOT) -> Path:
 
 
 def dlc_paks_sig(dlc_zip: Path) -> str:
-    """Signature of the DLC paks only (names, sizes, CRC-32 from the zip directory), ignoring the XAPK."""
+    """Signature of the DLC paks only (names, sizes, CRC-32 from the zip directory), ignoring the XAPK.
+    For a DLC folder (see find_dlc_zip): names and sizes."""
     h = hashlib.sha256()
+    if Path(dlc_zip).is_dir():
+        h.update(b"folder;")
+        for p in sorted(f for f in Path(dlc_zip).rglob("*") if f.is_file() and not f.name.endswith(".part")):
+            h.update(f"{p.relative_to(dlc_zip).as_posix()}|{p.stat().st_size};".encode("utf-8"))
+        return h.hexdigest()[:24]
     with zipfile.ZipFile(dlc_zip, "r") as z:
         for info in sorted(z.infolist(), key=lambda i: i.filename):
             if info.is_dir() or info.filename.lower().endswith(".xapk"):

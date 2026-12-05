@@ -49,7 +49,8 @@ import io.github.p3maker.ff7fsvr.Style.State;
  *
  *  1. Permissions: all files access (read FF7FS/, write the game's OBB folder) and installing
  *     apps; the process restarts once after the second one (RestartActivity).
- *  2. FF7FS/ff7fs-1.0.28-dlc.zip: the XAPK of version 1.0.28 and the 35 DLC paks.
+ *  2. FF7FS/ff7fs-1.0.28-dlc.zip: the XAPK of version 1.0.28 and the 35 DLC paks; or a NoxPlayer
+ *     backup (.npbk, or its extracted .vmdk) of the user's install, read without making the zip.
  *  3. The game's signing key: kept in the app (files/keys/game.p12) with a copy in FF7FS/, or
  *     imported from a .p12 in FF7FS/ (e.g. the key of a game installed from a PC build). Android
  *     only updates an installed app with the key that signed it.
@@ -63,6 +64,7 @@ public final class MainActivity extends Activity implements PrepBridge.Listener 
     static final File FF7FS_DIR = new File(SDCARD, "FF7FS");
     static final File OBB_DIR = new File(SDCARD, "Android/obb/" + GameInstaller.GAME);
     static final String ZIP_NAME = "ff7fs-1.0.28-dlc.zip";
+    static final String[] BACKUP_SUFFIXES = {".npbk", ".vmdk"};
     static final String XAPK_MEMBER = "ff7fs-1.0.28.xapk";
     static final String KEY_BACKUP = "ff7fs-game-key.p12";
     static final char[] KEY_PASSWORD = "android".toCharArray();
@@ -115,7 +117,7 @@ public final class MainActivity extends Activity implements PrepBridge.Listener 
         column.addView(header());
         TextView intro = style.text(this, 14.5f, Style.MUTED, Typeface.DEFAULT);
         intro.setText("Builds the game for this headset from your own copy of it (" + ZIP_NAME
-                + " in the FF7FS folder) and installs it. Nothing is downloaded: everything happens here, offline.");
+                + ", or a NoxPlayer backup of your install, in the FF7FS folder) and installs it. Nothing is downloaded: everything happens here, offline.");
         column.addView(intro, style.spaced(14));
 
         LinearLayout steps = style.card(this);
@@ -294,7 +296,8 @@ public final class MainActivity extends Activity implements PrepBridge.Listener 
         } else {
             String[] problem = new String[1];
             zip = findZip(problem);
-            if (zip != null) zipStep.set(State.OK, "FF7FS/" + zip.getName() + " · " + gb(zip.length()));
+            if (zip != null) zipStep.set(State.OK, "FF7FS/" + zip.getName() + " · "
+                    + (isBackup(zip.getName()) ? "NoxPlayer backup · " : "") + gb(zip.length()));
             else zipStep.set(State.TODO, problem[0]);
         }
 
@@ -385,12 +388,24 @@ public final class MainActivity extends Activity implements PrepBridge.Listener 
         return names != null && names.length >= 35;
     }
 
+    static boolean isBackup(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        for (String suffix : BACKUP_SUFFIXES) if (lower.endsWith(suffix)) return true;
+        return false;
+    }
+
+    /** The game files: FF7FS/ff7fs-1.0.28-dlc.zip, another single .zip, or else a single NoxPlayer backup. */
     private static File findZip(String[] problem) {
         File named = new File(FF7FS_DIR, ZIP_NAME);
         File[] zips = named.isFile() ? new File[] {named}
                 : FF7FS_DIR.listFiles((d, n) -> n.toLowerCase(Locale.ROOT).endsWith(".zip"));
         if (zips == null || zips.length == 0) {
-            problem[0] = "Copy " + ZIP_NAME + " into the FF7FS folder of the headset (see the README).";
+            File[] backups = FF7FS_DIR.listFiles((d, n) -> isBackup(n));
+            if (backups != null && backups.length == 1) return backups[0];
+            problem[0] = backups != null && backups.length > 1
+                    ? "Several NoxPlayer backups in FF7FS: keep only the one with the game."
+                    : "Copy " + ZIP_NAME + ", or a NoxPlayer backup (.npbk) of your install, into the FF7FS "
+                    + "folder of the headset (see the README).";
             return null;
         }
         if (zips.length > 1) {
@@ -540,7 +555,7 @@ public final class MainActivity extends Activity implements PrepBridge.Listener 
     }
 
     private void finished(boolean ok) {
-        // The unwrapped XAPK (1.3 GB) is rebuilt from the zip when needed.
+        // The unwrapped XAPK (1.3 GB) is rebuilt from the zip or the backup when needed.
         PrepBridge.deleteTree(new File(PrepBridge.prepDir(this), "repo/build/cache"));
         busy = false;
         lastResult = ok;

@@ -9,6 +9,8 @@ VMDK. That disk carries the Android `/data` partition (ext4), where the installe
 
 Only those files are copied: the three splits become `ff7fs-1.0.28.xapk` (official member names) and
 the DLC folder is copied as is, giving the same `ff7fs-1.0.28-dlc.zip` the rest of the build expects.
+`NoxBackup` gives the same files without the archive (the Quest prep app writes the XAPK and copies the
+DLC straight into the game's folder, saving the 4 GB archive on the headset).
 Nothing else in the backup is read (account data, other apps, Nox's own files). The backup itself is
 opened read-only. Pure Python: no 7-Zip, no disk mounting.
 
@@ -26,7 +28,7 @@ import struct
 import sys
 import zipfile
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "com.square_enix.android_googleplay.ff7fsww"
@@ -236,7 +238,8 @@ def _find_vmdk_bases(f) -> list[int]:
         if head[:6] == b"7z\xbc\xaf\x27\x1c":
             raise BackupError(
                 "This NoxPlayer backup is compressed, so it cannot be read directly. Open it with 7-Zip, "
-                "extract the '*-disk2.vmdk' file into game/ and run again."
+                "extract its '*-disk2.vmdk' file and use that file in place of the backup "
+                "(in game/ on the PC, in the FF7FS folder on the headset)."
             )
         raise BackupError("No NoxPlayer virtual disk (sparse VMDK) found in this file.")
     return bases
@@ -291,68 +294,141 @@ def find_backup(game_dir: Path) -> Path | None:
     return None
 
 
-def _copy_member(fs: Ext4, ino: int, z: zipfile.ZipFile, name: str) -> zipfile.ZipInfo:
-    info = zipfile.ZipInfo(name, date_time=FIXED_DATE)
-    info.compress_type = zipfile.ZIP_STORED
-    with z.open(info, "w", force_zip64=True) as w:
-        for chunk in fs.stream(ino):
-            w.write(chunk)
-    return info
+class NoxBackup:
+    """The game inside a NoxPlayer backup, opened read-only and checked (64-bit build, 3 splits, DLC).
+
+        with NoxBackup(path) as nb:
+            nb.write_xapk(out)          # the three splits as ff7fs-1.0.28.xapk, CRC-checked
+            nb.copy_dlc(folder)         # folder/PersistentDownloadDir/..., resumable
+    """
+
+    def __init__(self, backup: Path):
+        self.path = Path(backup)
+        self._f = self.path.open("rb")
+        try:
+            self.fs, app_dir = _open_game_fs(self._f)
+            app = self.fs.lookup(app_dir)
+            self.installed = {n: c for n, c, is_dir in self.fs.listdir(app) if not is_dir}
+            if "split_config.arm64_v8a.apk" not in self.installed:
+                other = sorted(n for n in self.installed if n.startswith("split_config.") and "arm" in n)
+                raise BackupError(
+                    "The game in this backup is not the 64-bit (arm64-v8a) build"
+                    + (f" (found {', '.join(other)})" if other else "")
+                    + ". Back up a 64-bit NoxPlayer instance (Android 9) instead."
+                )
+            missing = [n for n in SPLITS if n not in self.installed]
+            if missing:
+                raise BackupError(f"The installed game is incomplete; missing {', '.join(missing)}.")
+            dlc = self.fs.lookup(f"/data/{PACKAGE}/files/{DLC_DIR}")
+            if dlc is None:
+                raise BackupError(
+                    "The DLC was never downloaded in this backup (no PersistentDownloadDir). "
+                    "The 35 DLC paks are required."
+                )
+            self.dlc_files = list(self.fs.walk_files(dlc))
+            paks = [rel for rel, _ in self.dlc_files if rel.lower().endswith(".pak")]
+            if len(paks) != EXPECTED_PAKS:
+                raise BackupError(f"Expected {EXPECTED_PAKS} DLC paks in the backup, found {len(paks)}.")
+        except BaseException:
+            self._f.close()
+            raise
+
+    def __enter__(self) -> "NoxBackup":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._f.close()
+
+    @property
+    def dlc_bytes(self) -> int:
+        return sum(self.fs.size_of(c) for _, c in self.dlc_files)
+
+    @staticmethod
+    def splits_bytes() -> int:
+        return sum(s for _, s, _ in SPLITS.values())
+
+    def _write_member(self, ino: int, z: zipfile.ZipFile, name: str) -> zipfile.ZipInfo:
+        info = zipfile.ZipInfo(name, date_time=FIXED_DATE)
+        info.compress_type = zipfile.ZIP_STORED
+        with z.open(info, "w", force_zip64=True) as w:
+            for chunk in self.fs.stream(ino):
+                w.write(chunk)
+        return info
+
+    def write_xapk(self, out: Path) -> Path:
+        """The three installed splits -> out (ff7fs-1.0.28.xapk, official member names), each checked
+        against the official v1.0.28 file. Written through out.part, so out is always complete."""
+        out = Path(out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        part = out.with_name(out.name + ".part")
+        try:
+            with zipfile.ZipFile(part, "w", zipfile.ZIP_STORED, allowZip64=True) as xz:
+                for installed_name, (member, size, crc) in SPLITS.items():
+                    print(f"[nox_backup]   {installed_name} -> {member}", flush=True)
+                    info = self._write_member(self.installed[installed_name], xz, member)
+                    if info.file_size != size or info.CRC != crc:
+                        raise BackupError(
+                            f"{installed_name} is not the official v1.0.28 file "
+                            f"({info.file_size:,} B, CRC {info.CRC:08x}; expected {size:,} B, CRC {crc:08x})."
+                        )
+            part.replace(out)
+        finally:
+            part.unlink(missing_ok=True)
+        return out
+
+    def write_dlc(self, z: zipfile.ZipFile) -> None:
+        """PersistentDownloadDir/ into an open archive, under the same names as in the game archive."""
+        for rel, ino in self.dlc_files:
+            self._write_member(ino, z, f"{DLC_DIR}/{rel}")
+
+    def copy_dlc(self, folder: Path, progress: Callable[[int, int], None] | None = None) -> dict:
+        """PersistentDownloadDir/ into folder/PersistentDownloadDir/, the layout of the game archive.
+        Files already there with the same size are kept, so an interrupted copy resumes."""
+        top = Path(folder) / DLC_DIR
+        total, done, kept = self.dlc_bytes, 0, 0
+        for rel, ino in self.dlc_files:
+            size = self.fs.size_of(ino)
+            target = top / rel
+            if target.is_file() and target.stat().st_size == size:
+                kept += 1
+                done += size
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            part = target.with_name(target.name + ".part")
+            with part.open("wb") as w:
+                for chunk in self.fs.stream(ino):
+                    w.write(chunk)
+                    done += len(chunk)
+                    if progress is not None:
+                        progress(done, total)
+            part.replace(target)
+        return {"files": len(self.dlc_files), "kept": kept, "bytes": total}
 
 
 def convert_nox_backup(backup: Path, out_zip: Path) -> Path:
     """Build out_zip (35 DLC paks + ff7fs-1.0.28.xapk) from a NoxPlayer backup. Returns out_zip."""
     backup, out_zip = Path(backup), Path(out_zip)
     print(f"[nox_backup] Reading NoxPlayer backup {backup.name} (read-only)...", flush=True)
-    with backup.open("rb") as f:
-        fs, app_dir = _open_game_fs(f)
-        app = fs.lookup(app_dir)
-        installed = {n: c for n, c, is_dir in fs.listdir(app) if not is_dir}
-        if "split_config.arm64_v8a.apk" not in installed:
-            other = sorted(n for n in installed if n.startswith("split_config.") and "arm" in n)
-            raise BackupError(
-                "The game in this backup is not the 64-bit (arm64-v8a) build"
-                + (f" (found {', '.join(other)})" if other else "")
-                + ". Back up a 64-bit NoxPlayer instance (Android 9) instead."
-            )
-        missing = [n for n in SPLITS if n not in installed]
-        if missing:
-            raise BackupError(f"The installed game is incomplete; missing {', '.join(missing)}.")
-        dlc = fs.lookup(f"/data/{PACKAGE}/files/{DLC_DIR}")
-        if dlc is None:
-            raise BackupError(
-                "The DLC was never downloaded in this backup (no PersistentDownloadDir). "
-                "The 35 DLC paks are required."
-            )
-        dlc_files = list(fs.walk_files(dlc))
-        paks = [rel for rel, _ in dlc_files if rel.lower().endswith(".pak")]
-        if len(paks) != EXPECTED_PAKS:
-            raise BackupError(f"Expected {EXPECTED_PAKS} DLC paks in the backup, found {len(paks)}.")
-
-        need = sum(fs.size_of(c) for _, c in dlc_files) + 2 * sum(s for _, s, _ in SPLITS.values())
+    with NoxBackup(backup) as nb:
+        need = nb.dlc_bytes + 2 * nb.splits_bytes()
+        out_zip.parent.mkdir(parents=True, exist_ok=True)
         free = shutil.disk_usage(out_zip.parent).free
         if free < need + 512 * 1024 * 1024:
             raise BackupError(f"Not enough free disk space in {out_zip.parent}: need ~{need / 2**30:.1f} GiB.")
 
-        out_zip.parent.mkdir(parents=True, exist_ok=True)
         tmp_xapk = out_zip.with_name(out_zip.name + ".xapk.part")
         tmp_zip = out_zip.with_name(out_zip.name + ".part")
         try:
-            # 1. The three installed splits -> ff7fs-1.0.28.xapk, checked against the official v1.0.28 files
-            with zipfile.ZipFile(tmp_xapk, "w", zipfile.ZIP_STORED, allowZip64=True) as xz:
-                for installed_name, (member, size, crc) in SPLITS.items():
-                    print(f"[nox_backup]   {installed_name} -> {member}", flush=True)
-                    info = _copy_member(fs, installed[installed_name], xz, member)
-                    if info.file_size != size or info.CRC != crc:
-                        raise BackupError(
-                            f"{installed_name} is not the official v1.0.28 file "
-                            f"({info.file_size:,} B, CRC {info.CRC:08x}; expected {size:,} B, CRC {crc:08x})."
-                        )
+            # 1. The three installed splits -> ff7fs-1.0.28.xapk
+            nb.write_xapk(tmp_xapk)
             # 2. DLC folder + the XAPK -> the single game archive
             with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
-                for rel, ino in dlc_files:
-                    _copy_member(fs, ino, z, f"{DLC_DIR}/{rel}")
-                print(f"[nox_backup]   {len(dlc_files)} files from {DLC_DIR} ({len(paks)} paks)", flush=True)
+                nb.write_dlc(z)
+                paks = sum(1 for rel, _ in nb.dlc_files if rel.lower().endswith(".pak"))
+                print(f"[nox_backup]   {len(nb.dlc_files)} files from {DLC_DIR} ({paks} paks)", flush=True)
                 z.write(tmp_xapk, XAPK_MEMBER, compress_type=zipfile.ZIP_STORED)
             tmp_zip.replace(out_zip)
         finally:
