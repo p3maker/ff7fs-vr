@@ -78,7 +78,15 @@ SHARED_FILES = [
 
 
 def sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    """SHA-256 of the file content, independent of line endings for text files.
+
+    Git checks files out with the endings from .gitattributes (or core.autocrlf), so the same commit
+    can have CRLF in one checkout and LF in another; CRLF is hashed as LF unless the file is binary.
+    """
+    data = path.read_bytes()
+    if b"\0" not in data:
+        data = data.replace(b"\r\n", b"\n")
+    return hashlib.sha256(data).hexdigest()
 
 
 def source_revision(source: Path) -> str | None:
