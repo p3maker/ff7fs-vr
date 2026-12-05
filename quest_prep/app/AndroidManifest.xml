@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FF7FS prep app: builds and installs the game on the headset from the user's own files. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.p3maker.ff7fsvr"
+    android:versionCode="1"
+    android:versionName="0.1.0">
+
+    <!-- Read /sdcard/FF7FS/ff7fs-1.0.28-dlc.zip; write the DLC paks for the game. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <!-- Install the game it builds (PackageInstaller session). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <queries>
+        <package android:name="com.square_enix.android_googleplay.ff7fsww" />
+    </queries>
+
+    <application
+        android:label="FF7FS VR Setup"
+        android:allowBackup="false"
+        android:extractNativeLibs="false">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

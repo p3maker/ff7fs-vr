@@ -200,5 +200,22 @@
         "sha256": "a171ee4c734dd2da837e4b16be9df4661afab72a41adaf31eb84dfdaf936ca26"
       }
     ]
+  },
+  "android_platform": {
+    "version": "34 (ext7 r03)",
+    "license": "Android Software Development Kit License (Google); downloaded, never committed",
+    "url": "https://dl.google.com/android/repository/platform-34-ext7_r03.zip",
+    "sha256": "16fdb74c55e59ae3ef52def135aec713508467bd56d7dabcd8c9be31fa8b20f3",
+    "member": "android-34/android.jar",
+    "dest": "android-34",
+    "note": "android.jar to compile the Quest prep app (quest_prep/build_prep_app.py)"
+  },
+  "apksig": {
+    "version": "9.5.3",
+    "license": "Apache-2.0 (The Android Open Source Project)",
+    "url": "https://dl.google.com/android/maven2/com/android/tools/build/apksig/9.5.3/apksig-9.5.3.jar",
+    "sha256": "7ae2e5980c77d853e3513074ee7c822bbdcdcde1668889d17faa7fe8bc8aa821",
+    "dest": "apksig",
+    "note": "Signs the game splits inside the Quest prep app (the library apksigner is built on)"
   }
 }
