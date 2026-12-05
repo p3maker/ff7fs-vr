@@ -3,13 +3,15 @@
 in game/ plus the sources in this repository.
 
 Stages (hash-tracked in build/.provisioned.json, so unchanged stages are skipped):
-  1. native   : native_vr/ff7fs_openxr.cpp -> build/native/libff7fs_openxr.so (+ OpenXR loader)
-  2. apks     : AppGuard-free base with the Quest manifest/smali edits, libUE4.so with the shared
-                patches + the Quest patch, OpenXR libraries, obbassets; zipaligned and signed
-                -> build/apks/
-  3. catalog  : DataTables + asset index -> build/data/catalog.json (read by server/)
-  4. lua_pak  : patches/lua/*.patch over the XAPK originals + mods/lua/ -> pakchunk9976_luamod
-  5. aux_paks : pakchunk9977/9978/9979/9981 + patches/config/Engine.ini -> build/mods/
+  1. catalog  : DataTables + asset index -> build/data/catalog.json (read by server/)
+  2. lua_pak  : patches/lua/*.patch over the XAPK originals + mods/lua/ -> pakchunk9976_luamod
+  3. aux_paks : pakchunk9977/9978/9979/9981 + patches/config/Engine.ini -> build/mods/
+  4. native   : native_vr/ff7fs_openxr.cpp -> build/native/libff7fs_openxr.so (+ OpenXR loader)
+  5. host     : quest_host/ -> build/host/: libff7fs_host.so, mods.tar (paks, Engine.ini with
+                settings.ini applied) and python.tar (embedded CPython + server/ + catalog)
+  6. apks     : AppGuard-free base with the Quest manifest/smali edits and the host payloads in
+                assets/ff7fs/, libUE4.so with the shared patches + the Quest patch, OpenXR, host
+                and CPython libraries, obbassets; zipaligned and signed -> build/apks/
 
     python bootstrap/build_quest.py [--force] [--skip-apks]
 """
@@ -51,6 +53,8 @@ LIBUE4 = "lib/arm64-v8a/libUE4.so"
 OPENXR_LIBS = ("lib/arm64-v8a/libopenxr_loader.so", "lib/arm64-v8a/libff7fs_openxr.so")
 APPGUARD_ASSETS = {"assets/agconfig", "assets/agmetainfo", "assets/m8a"}
 APPGUARD_LIBS = {"lib/arm64-v8a/libloader.so", "lib/arm64-v8a/libdiresu.so"}
+HOST_LIB_APK = "lib/arm64-v8a/libff7fs_host.so"
+HOST_ASSETS = ("mods.tar", "mods.id", "python.tar", "python.id")
 
 
 # ---------------------------------------------------------------------------- helpers
@@ -95,9 +99,10 @@ def sha256_file(path: Path) -> str:
 
 
 def rewrite_zip(source: Path, target: Path, excluded: set[str], replaced: dict[str, bytes],
-                added_stored: dict[str, bytes] | None = None) -> None:
+                added_stored: dict[str, bytes] | None = None,
+                added_deflated: dict[str, bytes] | None = None) -> None:
     """Copy a split without its old signature, dropping/replacing members; native libs added
-    stored (uncompressed) so Android can map them directly."""
+    stored (uncompressed) so Android can map them directly, assets added deflated."""
     with zipfile.ZipFile(source) as src, zipfile.ZipFile(target, "w") as dst:
         for info in src.infolist():
             if info.filename in excluded or info.filename.startswith("META-INF/"):
@@ -111,6 +116,10 @@ def rewrite_zip(source: Path, target: Path, excluded: set[str], replaced: dict[s
             zi = zipfile.ZipInfo(name)
             zi.compress_type = zipfile.ZIP_STORED
             dst.writestr(zi, blob)
+        for name, blob in (added_deflated or {}).items():
+            zi = zipfile.ZipInfo(name)
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            dst.writestr(zi, blob, compresslevel=9)
 
 
 def signing_config(jdk_bin: Path) -> tuple[Path, str, str]:
@@ -151,7 +160,21 @@ def patched_libue4(xapk: Path) -> bytes:
     return bytes(patch_bytes_quest(data))
 
 
-def build_apks(xapk: Path, ff7fs_oxr: Path, oxr_loader: Path) -> dict:
+def build_host() -> dict[str, dict[str, bytes]]:
+    """quest_host/ outputs: {"libs": {apk path: bytes}, "assets": {apk path: bytes}}."""
+    from quest_host.build_host import HOST_LIB, build_host_lib, build_mods_payload
+    from quest_host.python_runtime import build_python_payload
+    build_host_lib()
+    build_mods_payload()
+    _, py_libs = build_python_payload(BUILD / "data" / "catalog.json")
+    host_dir = HOST_LIB.parent
+    libs = {f"lib/arm64-v8a/{name}": blob for name, blob in py_libs.items()}
+    libs[HOST_LIB_APK] = HOST_LIB.read_bytes()
+    assets = {f"assets/ff7fs/{n}": (host_dir / n).read_bytes() for n in HOST_ASSETS}
+    return {"libs": libs, "assets": assets}
+
+
+def build_apks(xapk: Path, ff7fs_oxr: Path, oxr_loader: Path, host: dict[str, dict[str, bytes]]) -> dict:
     jdk_bin = toolchain.jdk_bin()
     bt = toolchain.build_tools()
     apktool = toolchain.apktool_jar()
@@ -180,20 +203,21 @@ def build_apks(xapk: Path, ff7fs_oxr: Path, oxr_loader: Path) -> dict:
         subprocess.run([java, "-Xmx2g", "-jar", str(apktool), "b", "-f", str(decoded), "-o", str(rebuilt)], check=True)
 
         plan = {
-            PACKAGE_APK: (rebuilt, APPGUARD_ASSETS, {}, {}),
+            PACKAGE_APK: (rebuilt, APPGUARD_ASSETS, {}, {}, host["assets"]),
             "config.arm64_v8a.apk": (
                 tmp / "config.arm64_v8a.apk", APPGUARD_LIBS, {LIBUE4: libue4},
-                {OPENXR_LIBS[0]: oxr_loader.read_bytes(), OPENXR_LIBS[1]: ff7fs_oxr.read_bytes()},
+                {OPENXR_LIBS[0]: oxr_loader.read_bytes(), OPENXR_LIBS[1]: ff7fs_oxr.read_bytes(), **host["libs"]},
+                {},
             ),
-            "obbassets.apk": (tmp / "obbassets.apk", set(), {}, {}),
+            "obbassets.apk": (tmp / "obbassets.apk", set(), {}, {}, {}),
         }
         apksigner = bt / "lib" / "apksigner.jar"
         zipalign = bt / "zipalign.exe"
-        for name, (source, excluded, replaced, added) in plan.items():
+        for name, (source, excluded, replaced, added, assets) in plan.items():
             unsigned = tmp / f"{name}.unsigned"
             aligned = tmp / f"{name}.aligned"
             signed = tmp / f"{name}.signed"
-            rewrite_zip(source, unsigned, excluded, replaced, added)
+            rewrite_zip(source, unsigned, excluded, replaced, added, assets)
             subprocess.run([str(zipalign), "-f", "-p", "4", str(unsigned), str(aligned)], check=True)
             subprocess.run(
                 [java, "-Xmx1g", "-jar", str(apksigner), "sign", "--ks", str(ks_tmp), "--ks-key-alias", alias,
@@ -211,9 +235,12 @@ def build_apks(xapk: Path, ff7fs_oxr: Path, oxr_loader: Path) -> dict:
     with zipfile.ZipFile(APK_DIR / "config.arm64_v8a.apk") as z:
         info = z.getinfo(LIBUE4)
         assert info.compress_type == zipfile.ZIP_STORED and z.read(LIBUE4) == libue4
-        for lib in OPENXR_LIBS:
+        for lib in (*OPENXR_LIBS, *host["libs"]):
             li = z.getinfo(lib)
             assert li.compress_type == zipfile.ZIP_STORED and li.file_size > 0, lib
+    with zipfile.ZipFile(APK_DIR / PACKAGE_APK) as z:
+        for asset, blob in host["assets"].items():
+            assert z.read(asset) == blob, asset
 
     report = {
         "target": "Meta Quest 3 / OpenXR (Horizon OS, Android 14)",
@@ -233,27 +260,7 @@ def run_build(force: bool = False, skip_apks: bool = False) -> dict:
     xapk_sig = file_quick_sig(xapk)
     dlc_sig = dlc_paks_sig(dlc)  # the XAPK inside the same zip is covered by xapk_sig
 
-    # 1 + 2. Native OpenXR module and APKs
-    if not skip_apks:
-        native_sig = sig(hash_paths([ROOT / "native_vr" / "ff7fs_openxr.cpp", ROOT / "native_vr" / "build_openxr.py"]))
-        native_out = (BUILD / "native" / "libff7fs_openxr.so", BUILD / "native" / "libopenxr_loader.so")
-        if force or not all(p.is_file() for p in native_out) or hashes.get("native") != native_sig:
-            print("[build_quest] Building the OpenXR module...", flush=True)
-            build_native()
-            hashes["native"] = native_sig
-            save_stamp(stamp)
-        apk_sig = sig(
-            xapk_sig, hashes["native"],
-            hash_paths(list((ROOT / "patches" / "binary").rglob("*.py")) + list((ROOT / "patches" / "apk").rglob("*.py"))),
-            os.environ.get("FF7FS_QUEST_KEYSTORE", "local"),
-        )
-        if force or not all((APK_DIR / s).is_file() for s in SPLIT_NAMES) or hashes.get("apks") != apk_sig:
-            print("[build_quest] Building the Quest APK splits...", flush=True)
-            build_apks(xapk, *native_out)
-            hashes["apks"] = apk_sig
-            save_stamp(stamp)
-
-    # 3. Catalog
+    # 1. Catalog
     cat_sig = sig(xapk_sig, dlc_sig, hash_paths([
         ROOT / "mods" / "paks" / "dump_masters.py",
         ROOT / "mods" / "paks" / "build_asset_index.py",
@@ -269,7 +276,7 @@ def run_build(force: bool = False, skip_apks: bool = False) -> dict:
         hashes["catalog"] = cat_sig
         save_stamp(stamp)
 
-    # 4. Lua mod pak
+    # 2. Lua mod pak
     lua_inputs = (
         list((ROOT / "patches" / "lua").rglob("*.patch"))
         + list((ROOT / "mods" / "lua").rglob("*.lua"))
@@ -284,7 +291,7 @@ def run_build(force: bool = False, skip_apks: bool = False) -> dict:
         hashes["lua_pak"] = lua_sig
         save_stamp(stamp)
 
-    # 5. Auxiliary paks + Quest Engine.ini
+    # 3. Auxiliary paks + Quest Engine.ini
     aux_inputs = [
         ROOT / "mods" / "paks" / "build_season_art_pak.py",
         ROOT / "mods" / "paks" / "build_native_bots_pak.py",
@@ -317,6 +324,29 @@ def run_build(force: bool = False, skip_apks: bool = False) -> dict:
         shutil.copy2(ROOT / "patches" / "config" / "Engine.ini", MODS_OUT / "Engine.ini")
         hashes["aux_paks"] = aux_sig
         save_stamp(stamp)
+
+    # 4 + 5 + 6. Native OpenXR module, in-game host and APKs
+    if not skip_apks:
+        native_sig = sig(hash_paths([ROOT / "native_vr" / "ff7fs_openxr.cpp", ROOT / "native_vr" / "build_openxr.py"]))
+        native_out = (BUILD / "native" / "libff7fs_openxr.so", BUILD / "native" / "libopenxr_loader.so")
+        if force or not all(p.is_file() for p in native_out) or hashes.get("native") != native_sig:
+            print("[build_quest] Building the OpenXR module...", flush=True)
+            build_native()
+            hashes["native"] = native_sig
+            save_stamp(stamp)
+        print("[build_quest] Building the in-game host (paks, embedded Python, server)...", flush=True)
+        host = build_host()
+        host_sig = sig(*(hashlib.sha256(b).hexdigest() for _, b in sorted({**host["libs"], **host["assets"]}.items())))
+        apk_sig = sig(
+            xapk_sig, hashes["native"], host_sig,
+            hash_paths(list((ROOT / "patches" / "binary").rglob("*.py")) + list((ROOT / "patches" / "apk").rglob("*.py"))),
+            os.environ.get("FF7FS_QUEST_KEYSTORE", "local"),
+        )
+        if force or not all((APK_DIR / s).is_file() for s in SPLIT_NAMES) or hashes.get("apks") != apk_sig:
+            print("[build_quest] Building the Quest APK splits...", flush=True)
+            build_apks(xapk, *native_out, host)
+            hashes["apks"] = apk_sig
+            save_stamp(stamp)
 
     stamp["xapk_sig"] = xapk_sig
     stamp["dlc_sig"] = dlc_sig

@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Install, deploy and serve FF7FS on a Meta Quest 3 over USB (phase 1: server on the PC).
+"""Install, deploy and serve FF7FS on a Meta Quest 3 over USB.
 
-    python tools/quest_session.py install           # adb install-multiple build/apks/*.apk
-    python tools/quest_session.py deploy [--dlc]    # paks, Engine.ini, settings, server URL (+ 35 DLC paks)
-    python tools/quest_session.py serve [--lan]     # deploy mods/config, adb reverse, run server + Laya
+    python tools/quest_session.py install [--no-obb] # adb install-multiple build/apks/*.apk
+    python tools/quest_session.py deploy [--dlc]     # paks, Engine.ini, settings (+ 35 DLC paks)
+    python tools/quest_session.py serve [--lan]      # development: the server runs on this PC
 
-Security: by default the server listens on 127.0.0.1 only and the Quest reaches it through
+The game carries its own server (quest_host/): it starts on 127.0.0.1 inside the game process, and
+the APK installs the mod paks and Engine.ini by itself, so after `install` (and `deploy --dlc`
+once) no PC is needed. `deploy` pushes newer paks/settings without reinstalling.
+
+`serve` is for server development: it writes files/ff7fs/server_url_override.txt, which makes
+the game use the server on this PC instead of starting its own; `deploy` removes it again.
+Security: by default the PC server listens on 127.0.0.1 only and the Quest reaches it through
 `adb reverse` over the USB cable, so no port is opened on the network. `--lan` (Wi-Fi play) binds
 0.0.0.0 and exposes the server to the local network; use it only on a trusted network, with a
 Windows Firewall rule limited to runtime/python/python.exe, TCP 18080 and the local subnet. With
@@ -43,6 +49,7 @@ SETTINGS_INI = ROOT / "settings.ini"
 SERVER_DIR = ROOT / "server"
 LOG_DIR = ROOT / "userdata" / "logs"
 HTTP_PORT, HTTPS_PORT, LAYA_PORT = 18080, 18443, 18099
+OVERRIDE_URL = "ff7fs/server_url_override.txt"  # read by quest_host/ff7fs_host.c
 RETIRED_PAKS = ("pakchunk9980_events-Android_ASTC_P.pak",)
 
 
@@ -171,14 +178,19 @@ def patched_engine_ini(base: bytes, cfg: dict) -> bytes:
 
 # ---------------------------------------------------------------------------- commands
 
-def cmd_install(q: Quest) -> int:
-    apks = [APK_DIR / n for n in ("com.square_enix.android_googleplay.ff7fsww.apk", "config.arm64_v8a.apk", "obbassets.apk")]
+def cmd_install(q: Quest, no_obb: bool = False) -> int:
+    names = ["com.square_enix.android_googleplay.ff7fsww.apk", "config.arm64_v8a.apk"]
+    if not no_obb:
+        names.append("obbassets.apk")
+    apks = [APK_DIR / n for n in names]
     missing = [p.name for p in apks if not p.is_file()]
     if missing:
         print(f"[quest] Missing {missing}. Run `python bootstrap/build_quest.py` first.")
         return 1
+    # -p (partial) keeps the installed obbassets split, which never changes (1.1 GB).
+    partial = ["-p", PKG] if no_obb else []
     print(f"[quest] Installing {len(apks)} splits on {q.serial} (keeps app data)...", flush=True)
-    res = q.run("install-multiple", "-r", *[str(p) for p in apks], check=False, capture=True)
+    res = q.run("install-multiple", "-r", *partial, *[str(p) for p in apks], check=False, capture=True)
     print((res.stdout or "") + (res.stderr or ""))
     if "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in (res.stdout or "") + (res.stderr or ""):
         print("[quest] The installed game has another signature. Updating it requires uninstalling first,\n"
@@ -188,8 +200,11 @@ def cmd_install(q: Quest) -> int:
     return res.returncode
 
 
-def deploy_mods(q: Quest, server_url: str) -> None:
-    q.run_as("mkdir -p files/UE4Game/Game/Game/Saved/Paks files/UE4Game/Game/Game/Saved/Config/Android")
+def deploy_mods(q: Quest, pc_server_url: str | None) -> None:
+    """Push paks, Engine.ini and settings. pc_server_url: use the server on this PC (development);
+    None: the game's own server (removes the override and our adb reverse, which would hold the
+    port the in-game server listens on)."""
+    q.run_as("mkdir -p files/UE4Game/Game/Game/Saved/Paks files/UE4Game/Game/Game/Saved/Config/Android files/ff7fs")
     for stale in RETIRED_PAKS:
         q.run_as(f"rm -f files/UE4Game/Game/Game/Saved/Paks/{stale}", check=False)
     members: dict[str, bytes] = {}
@@ -202,11 +217,17 @@ def deploy_mods(q: Quest, server_url: str) -> None:
     members["UE4Game/Game/Game/Saved/Config/Android/Engine.ini"] = patched_engine_ini(engine.read_bytes(), cfg)
     if SETTINGS_INI.is_file():
         members["ff7fs_settings.ini"] = SETTINGS_INI.read_bytes()
-    members["ff7fs_server_url.txt"] = (server_url + "\n").encode("utf-8")
-    members["mp_client.json"] = json.dumps({"server_url": server_url}).encode("utf-8")
+    if pc_server_url:
+        members[OVERRIDE_URL] = (pc_server_url + "\n").encode("utf-8")
+        members["ff7fs_server_url.txt"] = (pc_server_url + "\n").encode("utf-8")
+        members["mp_client.json"] = json.dumps({"server_url": pc_server_url}).encode("utf-8")
+    else:
+        q.run_as(f"rm -f files/{OVERRIDE_URL}", check=False)
+        q.run("reverse", "--remove", f"tcp:{HTTP_PORT}", check=False, capture=True)
     q.push_tar(members)
     paks = [n.rsplit("/", 1)[1] for n in members if n.endswith(".pak")]
-    print(f"[quest] Deployed {len(paks)} paks ({', '.join(paks)}), Engine.ini, settings.ini, URL {server_url}", flush=True)
+    where = f"server on this PC: {pc_server_url}" if pc_server_url else "in-game server"
+    print(f"[quest] Deployed {len(paks)} paks ({', '.join(paks)}), Engine.ini, settings.ini; {where}", flush=True)
 
 
 def deploy_dlc(q: Quest, dlc_zip: Path) -> None:
@@ -296,10 +317,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Meta Quest 3 install/deploy/serve helper.")
     parser.add_argument("--serial", help="adb serial of the headset (auto-detected when only one is connected)")
     sub = parser.add_subparsers(dest="cmd")
-    sub.add_parser("install", help="Install build/apks/*.apk")
-    p_dep = sub.add_parser("deploy", help="Push paks, Engine.ini, settings and server URL")
+    p_inst = sub.add_parser("install", help="Install build/apks/*.apk")
+    p_inst.add_argument("--no-obb", action="store_true",
+                        help="Update only the base and arm64 splits (keeps the installed 1.1 GB obbassets split)")
+    p_dep = sub.add_parser("deploy", help="Push paks, Engine.ini and settings (in-game server)")
     p_dep.add_argument("--dlc", action="store_true", help="Also copy the 35 DLC paks from game/ (resumable)")
-    p_dep.add_argument("--lan", action="store_true", help="Point the game to this PC's LAN address")
+    p_dep.add_argument("--pc", action="store_true", help="Use the server on this PC (USB, adb reverse) instead")
+    p_dep.add_argument("--lan", action="store_true", help="Use the server on this PC over the LAN instead")
     p_srv = sub.add_parser("serve", help="Deploy mods/config, then run the local server (default)")
     p_srv.add_argument("--lan", action="store_true", help="Listen on the LAN for Wi-Fi play (exposes the server)")
     p_srv.add_argument("--no-device", action="store_true", help="Only run the server")
@@ -321,13 +345,15 @@ def main() -> int:
         return cmd_serve(quest, lan)
     quest = Quest(args.serial)
     if cmd == "install":
-        return cmd_install(quest)
-    url = f"http://{lan_ip() if args.lan else '127.0.0.1'}:{HTTP_PORT}"
-    deploy_mods(quest, url)
+        return cmd_install(quest, args.no_obb)
+    pc_url = None
+    if args.pc or args.lan:
+        pc_url = f"http://{lan_ip() if args.lan else '127.0.0.1'}:{HTTP_PORT}"
+    deploy_mods(quest, pc_url)
     if args.dlc:
         from bootstrap.extract_keys import find_dlc_zip
         deploy_dlc(quest, find_dlc_zip())
-    if not args.lan:
+    if args.pc and not args.lan:
         quest.run("reverse", f"tcp:{HTTP_PORT}", f"tcp:{HTTP_PORT}")
     return 0
 

@@ -56,5 +56,87 @@
     "url": "https://repo1.maven.org/maven2/org/khronos/openxr/openxr_loader_for_android/1.1.65/openxr_loader_for_android-1.1.65.aar",
     "sha1": "b81c1049f63302428fbf473d1b310de51c32b969",
     "dest": "openxr"
+  },
+  "python_android": {
+    "version": "3.14.10",
+    "license": "PSF-2.0 (Python Software Foundation); bundles OpenSSL (Apache-2.0), SQLite (public domain)",
+    "url": "https://www.python.org/ftp/python/3.14.10/python-3.14.10-aarch64-linux-android.tar.gz",
+    "sha256": "423c80b957330cf0ebb92b9b20f2294c292144a441bdb0ceb8c69d14928e569b",
+    "dest": "python-android",
+    "note": "Pure-Python packages for the in-game server (no native extensions to cross-compile)",
+    "packages": [
+      {
+        "name": "aiohttp",
+        "version": "3.14.5",
+        "url": "https://files.pythonhosted.org/packages/py3/a/aiohttp/aiohttp-3.14.5-py3-none-any.whl",
+        "sha256": "efc21a454892828368b11c2c780de0ff8bc991f73f6b99c6b66e56205470929b"
+      },
+      {
+        "name": "aiohappyeyeballs",
+        "version": "2.7.1",
+        "url": "https://files.pythonhosted.org/packages/py3/a/aiohappyeyeballs/aiohappyeyeballs-2.7.1-py3-none-any.whl",
+        "sha256": "9243213661e29250eb41368e5daa826fc017156c3b8a11440826b2e3ed376472"
+      },
+      {
+        "name": "aiosignal",
+        "version": "1.4.0",
+        "url": "https://files.pythonhosted.org/packages/py3/a/aiosignal/aiosignal-1.4.0-py3-none-any.whl",
+        "sha256": "053243f8b92b990551949e63930a839ff0cf0b0ebbe0597b0f3fb19e1a0fe82e"
+      },
+      {
+        "name": "attrs",
+        "version": "26.1.0",
+        "url": "https://files.pythonhosted.org/packages/py3/a/attrs/attrs-26.1.0-py3-none-any.whl",
+        "sha256": "c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309"
+      },
+      {
+        "name": "frozenlist",
+        "version": "1.8.0",
+        "url": "https://files.pythonhosted.org/packages/py3/f/frozenlist/frozenlist-1.8.0-py3-none-any.whl",
+        "sha256": "0c18a16eab41e82c295618a77502e17b195883241c563b00f0aa5106fc4eaa0d"
+      },
+      {
+        "name": "idna",
+        "version": "3.21",
+        "url": "https://files.pythonhosted.org/packages/py3/i/idna/idna-3.21-py3-none-any.whl",
+        "sha256": "387ab0bbea1ee7a196ea5b24eb007bad0242cc3127fe96713939942bc9e720d7"
+      },
+      {
+        "name": "multidict",
+        "version": "7.2.1",
+        "url": "https://files.pythonhosted.org/packages/py3/m/multidict/multidict-7.2.1-py3-none-any.whl",
+        "sha256": "08ea94663d9e7c25d14d78222f7aee906c472d4837766bec62477c38f6e419dc"
+      },
+      {
+        "name": "propcache",
+        "version": "0.5.4",
+        "url": "https://files.pythonhosted.org/packages/py3/p/propcache/propcache-0.5.4-py3-none-any.whl",
+        "sha256": "62c60aec739ed00124573cce1178138fd690c7676352d67a37328c1cf51d7468"
+      },
+      {
+        "name": "typing_extensions",
+        "version": "4.16.0",
+        "url": "https://files.pythonhosted.org/packages/py3/t/typing_extensions/typing_extensions-4.16.0-py3-none-any.whl",
+        "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
+      },
+      {
+        "name": "yarl",
+        "version": "1.25.1",
+        "url": "https://files.pythonhosted.org/packages/py3/y/yarl/yarl-1.25.1-py3-none-any.whl",
+        "sha256": "681c758b0490f9e96b78e5fa8e8dc6e648e9185bb6eaebe73183c33ea0c445f3"
+      },
+      {
+        "name": "msgpack",
+        "version": "1.2.4",
+        "url": "https://files.pythonhosted.org/packages/source/m/msgpack/msgpack-1.2.4.tar.gz",
+        "sha256": "475c44e12f2a5de766a8448783f149c9b33f3f49b88953c6cd739a77d93c732c",
+        "sdist_members": [
+          "msgpack/__init__.py",
+          "msgpack/exceptions.py",
+          "msgpack/ext.py",
+          "msgpack/fallback.py"
+        ]
+      }
+    ]
   }
 }

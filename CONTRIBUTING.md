@@ -33,7 +33,7 @@ Change them in `emulador-pc-git`, then:
 .\runtime\python\python.exe tools\sync_from_pcgit.py --check  # every shared file must match
 ```
 
-Quest-only code lives in its own files: `native_vr/`, `patches/apk/patch_quest.py`,
+Quest-only code lives in its own files: `native_vr/`, `quest_host/`, `patches/apk/patch_quest.py`,
 `patches/binary/patch_libue4_quest.py`, `patches/config/Engine.ini`, `patches/lua/`, `mods/lua/`,
 `bootstrap/build_quest.py`, `bootstrap/toolchain.py`, `bootstrap/fetch_vr_toolchain.py`,
 `tools/quest_session.py`, `settings.ini`.
@@ -61,10 +61,10 @@ repositories.
    .\runtime\python\python.exe tools\dev_lua.py verify
    ```
 4. Test on the headset. `dev_lua.py build --push` targets the PC emulator; on the Quest, rebuild and
-   deploy instead, then reopen the game:
+   deploy instead (`deploy` pushes the new paks without reinstalling), then reopen the game:
    ```powershell
    .\runtime\python\python.exe bootstrap\build_quest.py
-   .\runtime\python\python.exe tools\quest_session.py deploy --lan
+   .\runtime\python\python.exe tools\quest_session.py deploy
    ```
 
 ## 4. Working with the headset
@@ -75,7 +75,12 @@ repositories.
   installed game (`FF7FS_QUEST_KEYSTORE`, `FF7FS_QUEST_KEY_ALIAS`, `FF7FS_QUEST_KEY_PASS`).
 - Tool locations come from `bootstrap/toolchain.py`: environment variables, `runtime/`, or a git-ignored
   `local_paths.json`.
-- Logs: `userdata/logs/` (server) and the game's Lua log on the headset
+- After a rebuild, `quest_session.py install --no-obb` reinstalls only the two small splits and keeps the
+  1.1 GB `obbassets` split on the headset.
+- The server runs inside the game (`quest_host/`). To work on the server, run it on the PC instead:
+  `quest_session.py serve` (USB) or `serve --lan`; `quest_session.py deploy` switches back.
+- Logs: in-game server and host module `adb logcat -s FF7FS_HOST python.stdout python.stderr` and
+  `files/ff7fs/userdata/logs/` on the headset; PC server `userdata/logs/`; the game's Lua log
   (`adb shell run-as com.square_enix.android_googleplay.ff7fsww cat files/ff7fs_lua.log`); VR module:
   `adb logcat -s FF7FS_OXR`.
 

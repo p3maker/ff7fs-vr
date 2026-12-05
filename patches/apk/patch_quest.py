@@ -4,16 +4,17 @@
     python patches/apk/patch_quest.py <decoded_base_dir>
 
 AndroidManifest.xml:
-  - android:debuggable="true" (adb run-as without root: DLC, paks and Engine.ini are pushed into
-    the app's private files/ until the planned in-app installer replaces this)
+  - android:debuggable="true" (adb run-as without root: the DLC paks are still copied into the
+    app's private files/ by tools/quest_session.py deploy --dlc, and logs are read the same way)
   - android:usesCleartextTraffic="true" (local HTTP/WS server without a system CA)
   - android:isGame / appCategory=game; microphone optional; gamepad optional
   - OpenXR permissions, head tracking, Quest overlay keyboard, OpenXR broker <queries>
   - com.oculus.supportedDevices + focusaware; MAIN/LAUNCHER moved to GameActivity with the
     IMMERSIVE_HMD and com.oculus.intent.category.VR categories
 smali_classes2/com/epicgames/ue4/GameActivity.smali:
-  - loads libopenxr_loader.so and libff7fs_openxr.so after libc++_shared.so
-  - calls the native ff7fsVrOnCreate(Activity) from onCreate
+  - loads libopenxr_loader.so, libff7fs_openxr.so and libff7fs_host.so after libc++_shared.so
+  - calls the native ff7fsHostOnCreate(Activity) (quest_host/: installs the mod paks, starts the
+    in-game server) and ff7fsVrOnCreate(Activity) from onCreate, before UE4 starts
   - Quest overlay keyboard: moves the hidden EditText to Y=1.0f after showSoftInput()
 
 Every edit asserts its anchor, so an unexpected base APK fails instead of producing a broken build.
@@ -116,20 +117,26 @@ def patch_gameactivity(base_dir: Path) -> None:
         '    const-string v0, "openxr_loader"\n\n'
         '    invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V\n\n'
         '    const-string v0, "ff7fs_openxr"\n\n'
+        '    invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V\n\n'
+        '    const-string v0, "ff7fs_host"\n\n'
         '    invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V\n',
         1,
     )
 
+    # Before invoke-super NativeActivity.onCreate, which starts UE4: the host installs the mod
+    # paks and Engine.ini first, then starts the in-game server in its own thread.
     oncreate_anchor = '    sput-object v8, Lcom/epicgames/ue4/GameActivity;->a1:Lcom/epicgames/ue4/GameActivity;\n'
     assert oncreate_anchor in text, "Expected onCreate a1 anchor not found in GameActivity.smali"
     text = text.replace(
         oncreate_anchor,
         oncreate_anchor + '\n'
+        '    invoke-static {v8}, Lcom/epicgames/ue4/GameActivity;->ff7fsHostOnCreate(Landroid/app/Activity;)V\n\n'
         '    invoke-static {v8}, Lcom/epicgames/ue4/GameActivity;->ff7fsVrOnCreate(Landroid/app/Activity;)V\n',
         1,
     )
 
     text += '\n.method public static native ff7fsVrOnCreate(Landroid/app/Activity;)V\n.end method\n'
+    text += '\n.method public static native ff7fsHostOnCreate(Landroid/app/Activity;)V\n.end method\n'
 
     # UE4 keeps EditText E at Y=-1000.0f until onGlobalLayout() sees a 2D keyboard resize, and
     # GameActivity$j0.onTextChanged() ignores input while E.getY() <= 0. The Quest overlay keyboard
@@ -157,7 +164,8 @@ def patch_gameactivity(base_dir: Path) -> None:
         1,
     )
     ga.write_text(text, encoding="utf-8")
-    print("[patch_quest] GameActivity.smali: OpenXR libraries, ff7fsVrOnCreate, Quest keyboard", flush=True)
+    print("[patch_quest] GameActivity.smali: OpenXR + host libraries, ff7fsHostOnCreate, ff7fsVrOnCreate, "
+          "Quest keyboard", flush=True)
 
 
 def main() -> int:
