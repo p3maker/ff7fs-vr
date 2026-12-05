@@ -21,15 +21,14 @@ are shown on a 2D screen. A local Python server answers the requests the officia
 
 <p align="center">
   <img src="docs/images/screenshot-01.jpg" width="49%" alt="Squad in the helicopter before the drop">
-  <img src="docs/images/screenshot-03.jpg" width="49%" alt="Boss fight against Guard Scorpion">
+  <img src="docs/images/screenshot-02.jpg" width="49%" alt="Battle Royale match in Midgar">
 </p>
 <p align="center">
-  <img src="docs/images/screenshot-02.jpg" width="98.5%" alt="Battle Royale match in Midgar">
+  <img src="docs/images/screenshot-04.jpg" width="98.5%" alt="Sephiroth in the Midgar Slums">
 </p>
 <p align="center">
-  <img src="docs/images/screenshot-04.jpg" width="32.5%" alt="Sephiroth in the Midgar Slums">
-  <img src="docs/images/screenshot-05.jpg" width="32.5%" alt="Seventh Heaven in the Midgar Slums">
-  <img src="docs/images/screenshot-06.jpg" width="32.5%" alt="First-person view in VR">
+  <img src="docs/images/screenshot-05.jpg" width="49%" alt="Seventh Heaven in the Midgar Slums">
+  <img src="docs/images/screenshot-06.jpg" width="49%" alt="First-person view in VR">
 </p>
 
 ---

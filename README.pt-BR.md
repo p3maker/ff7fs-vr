@@ -23,15 +23,14 @@ atendiam (conta, lobby, loja, resultados das partidas).
 
 <p align="center">
   <img src="docs/images/screenshot-01.jpg" width="49%" alt="Esquadrão no helicóptero antes do salto">
-  <img src="docs/images/screenshot-03.jpg" width="49%" alt="Luta contra o chefe Guard Scorpion">
+  <img src="docs/images/screenshot-02.jpg" width="49%" alt="Partida de Battle Royale em Midgar">
 </p>
 <p align="center">
-  <img src="docs/images/screenshot-02.jpg" width="98.5%" alt="Partida de Battle Royale em Midgar">
+  <img src="docs/images/screenshot-04.jpg" width="98.5%" alt="Sephiroth nas favelas de Midgar">
 </p>
 <p align="center">
-  <img src="docs/images/screenshot-04.jpg" width="32.5%" alt="Sephiroth nas favelas de Midgar">
-  <img src="docs/images/screenshot-05.jpg" width="32.5%" alt="Seventh Heaven nas favelas de Midgar">
-  <img src="docs/images/screenshot-06.jpg" width="32.5%" alt="Visão em primeira pessoa no VR">
+  <img src="docs/images/screenshot-05.jpg" width="49%" alt="Seventh Heaven nas favelas de Midgar">
+  <img src="docs/images/screenshot-06.jpg" width="49%" alt="Visão em primeira pessoa no VR">
 </p>
 
 ---
