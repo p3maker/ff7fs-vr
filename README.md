@@ -26,6 +26,11 @@ are shown on a 2D screen. A local Python server answers the requests the officia
 <p align="center">
   <img src="docs/images/screenshot-02.jpg" width="98.5%" alt="Battle Royale match in Midgar">
 </p>
+<p align="center">
+  <img src="docs/images/screenshot-04.jpg" width="32.5%" alt="Sephiroth in the Midgar Slums">
+  <img src="docs/images/screenshot-05.jpg" width="32.5%" alt="Seventh Heaven in the Midgar Slums">
+  <img src="docs/images/screenshot-06.jpg" width="32.5%" alt="First-person view in VR">
+</p>
 
 ---
 
