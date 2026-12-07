@@ -1,0 +1,35 @@
+--- a/Utility/EffectUtility.lua
++++ b/Utility/EffectUtility.lua
+@@ -1118,6 +1118,32 @@
+ 
+ 				effectView:setMasterText( "BattleEnvironmentTimeText_" .. mapId .. "_" .. battleEnvironment, "time" )
+ 			end
++
++			-- [FF7FS local preservation] Hide DiveInformation_WBP's cinematic letterbox bars and fade mask
++			-- (brack_top, brack_under, brack_Mask) in 3D stereo VR so they do not float on the 2D HUD quad
++			-- over the 3D helicopter scene. Their "in" animation tracks touch RenderTransform (top/under)
++			-- and RenderOpacity/Visibility (Mask), never ColorAndOpacity.
++			pcall( function()
++				local umg = effectView:getUIRef( "rootUMG" )
++				if isValid( umg ) and umg.FindWidget ~= nil then
++					local clear = FLinearColor( 0, 0, 0, 0 )
++					local hidden = 0
++					for _, barName in ipairs( { "brack_top", "brack_under", "brack_Mask" } ) do
++						local w = umg:FindWidget( barName )
++						if isValid( w ) then
++							w:SetVisibility( ESlateVisibility.Collapsed )
++							w:SetRenderOpacity( 0.0 )
++							if w.SetColorAndOpacity ~= nil then
++								w:SetColorAndOpacity( clear )
++							end
++							hidden = hidden + 1
++						end
++					end
++					if ff7fsLog ~= nil then
++						ff7fsLog( "[VR] DiveInformation_WBP letterbox hidden=" .. tostring( hidden ) )
++					end
++				end
++			end )
+ 		end
+ 
+ 		EffectManager.getInstance():pushEffectData( Define.EffectGroup.NONE,
