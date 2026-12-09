@@ -11,13 +11,16 @@ Components provisioned:
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
@@ -33,12 +36,114 @@ def load_manifest() -> dict:
     return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
 
 
+# --- TLS fallbacks ------------------------------------------------------------------------------
+# Python's ssl module only trusts the root certificates already present in the Windows store. Windows
+# itself installs a missing root on demand (automatic root update), so a download host can work in
+# PowerShell or a browser and still fail here with CERTIFICATE_VERIFY_FAILED on fresh installs.
+# Fallback order, never disabling verification:
+#   1. urllib + Windows store (default);
+#   2. urllib + certifi's Mozilla CA bundle (pip vendors it; pip is installed before this runs);
+#   3. Windows' own curl.exe (Schannel, uses Windows' certificate validation and root update).
+CURL_EXE = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "curl.exe"
+
+
+def _is_cert_error(exc: BaseException) -> bool:
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        return True
+    return isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, ssl.SSLCertVerificationError)
+
+
+def _certifi_context() -> ssl.SSLContext | None:
+    for module_name in ("certifi", "pip._vendor.certifi"):
+        try:
+            module = importlib.import_module(module_name)
+            return ssl.create_default_context(cafile=module.where())
+        except Exception:
+            continue
+    return None
+
+
+def _urlopen(url: str, timeout: int):
+    """urlopen with the Windows store, then certifi. Re-raises the certificate error if both fail."""
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        return urllib.request.urlopen(req, timeout=timeout)
+    except Exception as exc:
+        if not _is_cert_error(exc):
+            raise
+        first_error = exc
+    ctx = _certifi_context()
+    if ctx is None:
+        raise first_error
+    print("[fetch_runtime] Certificate check failed with the Windows store; retrying with the certifi CA bundle...",
+          flush=True)
+    return urllib.request.urlopen(req, timeout=timeout, context=ctx)
+
+
+def _curl_command() -> list[str]:
+    return [str(CURL_EXE), "--location", "--fail", "--silent", "--show-error", "--retry", "2",
+            "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "120",
+            "--user-agent", USER_AGENT]
+
+
+def _require_curl(cause: BaseException) -> None:
+    if not CURL_EXE.is_file():
+        raise RuntimeError(
+            f"TLS certificate verification failed ({cause}) and {CURL_EXE} is not available. "
+            "An antivirus or proxy that inspects HTTPS traffic can cause this; see docs/TROUBLESHOOTING.md."
+        ) from cause
+    print("[fetch_runtime] Certificate check failed again; retrying with Windows curl.exe...", flush=True)
+
+
+def _curl_download(url: str, tmp: Path, label: str, cause: BaseException) -> None:
+    _require_curl(cause)
+    tmp.unlink(missing_ok=True)
+    proc = subprocess.Popen([*_curl_command(), "--output", str(tmp), url],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    last_report = 0.0
+    while proc.poll() is None:
+        time.sleep(1)
+        if time.monotonic() - last_report >= 10 and tmp.exists():
+            print(f"  {label}: {tmp.stat().st_size // (1024*1024)} MB downloaded", flush=True)
+            last_report = time.monotonic()
+    stderr = proc.stderr.read().strip() if proc.stderr else ""
+    if proc.returncode != 0:
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(f"curl.exe failed to download {label} (exit {proc.returncode}): {stderr}") from cause
+
+
+def fetch_bytes(url: str, timeout: int = 30) -> bytes:
+    """Read a small document (e.g. an SDK repository XML) with the same TLS fallbacks as download_file."""
+    try:
+        with _urlopen(url, timeout) as resp:
+            return resp.read()
+    except Exception as exc:
+        if not _is_cert_error(exc):
+            raise
+        cause = exc
+    _require_curl(cause)
+    proc = subprocess.run([*_curl_command(), url], capture_output=True,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if proc.returncode != 0:
+        raise RuntimeError(f"curl.exe failed to read {url} (exit {proc.returncode}): "
+                           f"{proc.stderr.decode(errors='replace').strip()}") from cause
+    return proc.stdout
+
+
 def download_file(url: str, dest: Path, label: str) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     print(f"[fetch_runtime] Downloading {label}...", flush=True)
-    with urllib.request.urlopen(req, timeout=120) as resp, tmp.open("wb") as out:
+    try:
+        resp = _urlopen(url, 120)
+    except Exception as exc:
+        if not _is_cert_error(exc):
+            raise
+        _curl_download(url, tmp, label, exc)
+        tmp.replace(dest)
+        return dest
+    with resp, tmp.open("wb") as out:
         total = int(resp.headers.get("Content-Length") or 0)
         done = 0
         last_pct = -10
@@ -149,10 +254,7 @@ def ensure_tools(manifest: dict) -> None:
 
 def _resolve_google_sdk_url(xml_url: str, pkg_id: str, host_os: str = "windows") -> str:
     """Resolve the official Google download URL for an Android SDK package from its XML repository."""
-    req = urllib.request.Request(xml_url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        xml_bytes = resp.read()
-    root = ET.fromstring(xml_bytes)
+    root = ET.fromstring(fetch_bytes(xml_url, timeout=30))
     base_url = xml_url.rsplit("/", 1)[0] + "/"
     for pkg in root.iter("remotePackage"):
         if pkg.attrib.get("path") != pkg_id:

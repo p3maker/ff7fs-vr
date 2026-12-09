@@ -1,7 +1,7 @@
 {
   "source": "emulador-pc-git",
-  "source_revision": "10f41fb8a4897e9ff5d5c0731e556ce7f819739b",
-  "synced_at": "2026-12-05T16:07:33Z",
+  "source_revision": "66e013c46fa31fd7486b820912c0ad4bbb36a9bd",
+  "synced_at": "2026-12-09T01:21:43Z",
   "note": "Do not edit these files here. Change them in emulador-pc-git and run tools/sync_from_pcgit.py.",
   "files": {
     ".gitattributes": "463162d966ab3b3bb08d5bddb6b5647645c6835af3c8499cde8b1bee1c8ed6c7",
@@ -19,7 +19,7 @@
     "server/requirements.txt": "500ee8b77b4ffde9fe6e84340ba1b3a162ddfb142ef1e5a77fe740ec7bf85e1c",
     "bootstrap/extract_keys.py": "99bef32612e050cf9bfad7002bca9fd92a86603a44086f9b89d1d52318af5c18",
     "bootstrap/nox_backup.py": "2bdac1a09dbab5b19b623d61323ffc96819cce27dfdf10755b703608ebbbb642",
-    "bootstrap/fetch_runtime.py": "3402f493042bf2d36fc89643b08f1ef0a62a1f303070bd249d450d0f698bd7c3",
+    "bootstrap/fetch_runtime.py": "81679b214160bb3dd8f38cd645f53d92283d617ed75f090c42815f63a29b45b7",
     "mods/paks/build_asset_index.py": "210f47fad8ecd97cf073359fbfe271c8ed8f81747130f9c29639a2a7e45b94d2",
     "mods/paks/build_catalog.py": "04bbdb9392f58aa910909ee7ac93ccd909c11549ff892fe897d64002804f2cd2",
     "mods/paks/build_lua_pak.py": "bad6a3e58e847ef15a4a278bd5900e4404ac4ad1b334ecb7556c837421c622ca",
