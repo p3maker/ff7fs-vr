@@ -316,10 +316,14 @@ def ensure_android_sdk(manifest: dict, _jdk_home: Path) -> Path:
         if marker.is_file():
             continue
         pkg_id = pkg["id"]
-        xml_url = sdk_cfg[pkg["xml"]]
-        if pkg_id not in xml_cache:
-            xml_cache[pkg_id] = _resolve_google_sdk_url(xml_url, pkg_id)
-        url = xml_cache[pkg_id]
+        if pkg.get("url"):
+            # Pinned build: the repository XML only lists the newest builds (often a dev channel).
+            url = pkg["url"]
+        else:
+            xml_url = sdk_cfg[pkg["xml"]]
+            if pkg_id not in xml_cache:
+                xml_cache[pkg_id] = _resolve_google_sdk_url(xml_url, pkg_id)
+            url = xml_cache[pkg_id]
         with tempfile.TemporaryDirectory(prefix="ff7fs_sdk_") as tmp:
             zpath = download_file(url, Path(tmp) / "pkg.zip", f"Android SDK ({pkg_id})")
             print(f"[fetch_runtime] Extracting {pkg_id}...", flush=True)
