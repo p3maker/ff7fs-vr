@@ -204,7 +204,7 @@ def build_prep_lib(py_libs: dict[str, bytes]) -> bytes:
         shutil.copytree(python_include_dir(), tmp / "include")
         (tmp / "libpython3.14.so").write_bytes(py_libs["libpython3.14.so"])
         out = tmp / "libff7fs_prep.so"
-        subprocess.run([str(clang), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared",
+        subprocess.run([str(clang), "-std=c11", "-O2", f"-ffile-prefix-map={tmp}=.", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared",
                         f"-I{tmp / 'include'}", str(tmp / JNI_SRC.name), f"-L{tmp}", "-lpython3.14", "-llog",
                         "-Wl,-soname,libff7fs_prep.so", "-Wl,--no-undefined", "-o", str(out)], check=True)
         return out.read_bytes()

@@ -46,7 +46,7 @@ def build_openxr() -> tuple[Path, Path]:
         shutil.copy2(oxr_lib, tmp / "lib" / "libopenxr_loader.so")
         out_tmp = tmp / OUT.name
         cmd = [
-            str(clangxx), "-std=c++17", "-O2", "-Wall", "-Wextra", "-Wno-missing-field-initializers",
+            str(clangxx), "-std=c++17", "-O2", f"-ffile-prefix-map={tmp}=.", "-Wall", "-Wextra", "-Wno-missing-field-initializers",
             "-fPIC", "-shared", f"-I{tmp / 'include'}", str(tmp / SRC.name),
             f"-L{tmp / 'lib'}", "-lopenxr_loader", "-lEGL", "-lGLESv3", "-landroid", "-llog",
             "-static-libstdc++", "-Wl,-soname,libff7fs_openxr.so", "-o", str(out_tmp),

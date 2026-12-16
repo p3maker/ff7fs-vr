@@ -49,7 +49,7 @@ def build_host_lib() -> Path:
         shutil.copytree(python_include_dir(), tmp / "include")
         out_tmp = tmp / HOST_LIB.name
         subprocess.run([
-            str(clang), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared",
+            str(clang), "-std=c11", "-O2", f"-ffile-prefix-map={tmp}=.", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared",
             f"-I{tmp / 'include'}", str(tmp / SRC.name), "-landroid", "-llog", "-ldl",
             "-Wl,-soname,libff7fs_host.so", "-Wl,--no-undefined", "-o", str(out_tmp),
         ], check=True)

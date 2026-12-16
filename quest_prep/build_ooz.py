@@ -90,7 +90,7 @@ def build_ooz() -> Path:
             (tmp / rel).write_bytes(data)
         out_tmp = tmp / OUT.name
         subprocess.run([
-            str(clang), "--target=aarch64-linux-android29", "-std=c++14", "-O2", "-w", "-fPIC", "-shared",
+            str(clang), "--target=aarch64-linux-android29", "-std=c++14", "-O2", f"-ffile-prefix-map={tmp}=.", "-w", "-fPIC", "-shared",
             "-fvisibility=hidden", f"-I{tmp}", *(str(tmp / n) for n in ("kraken.cpp", "lzna.cpp", "bitknit.cpp")),
             "-static-libstdc++", "-Wl,-soname,libooz.so", "-Wl,--no-undefined", "-o", str(out_tmp),
         ], check=True)
