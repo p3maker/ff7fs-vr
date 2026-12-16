@@ -48,7 +48,7 @@ def build_openxr() -> tuple[Path, Path]:
         cmd = [
             str(clangxx), "-std=c++17", "-O2", f"-ffile-prefix-map={tmp}=.", "-Wall", "-Wextra", "-Wno-missing-field-initializers",
             "-fPIC", "-shared", f"-I{tmp / 'include'}", str(tmp / SRC.name),
-            f"-L{tmp / 'lib'}", "-lopenxr_loader", "-lEGL", "-lGLESv3", "-landroid", "-llog",
+            f"-L{tmp / 'lib'}", "-lopenxr_loader", "-lEGL", "-lGLESv3", "-lOpenSLES", "-landroid", "-llog",
             "-static-libstdc++", "-Wl,-soname,libff7fs_openxr.so", "-o", str(out_tmp),
         ]
         subprocess.run(cmd, check=True)

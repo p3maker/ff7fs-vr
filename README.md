@@ -158,7 +158,7 @@ Additions that are not part of the original game, all optional:
 | `mods/` | Yes | Lua modules written for this project and the pak/catalog builders |
 | `bootstrap/` | Yes | Tool downloads, key reading, `build_quest.py` |
 | `server/` | Yes | Local server (copy of `emulador-pc-git/server/`) |
-| `tools/` | Yes | `quest_session.py`, `sync_from_pcgit.py`, `dev_lua.py`, repository audit |
+| `tools/` | Yes | `quest_session.py`, `quest_video_audio.py` (game audio back into Quest videos), `sync_from_pcgit.py`, `dev_lua.py`, repository audit |
 | `docs/` | Yes | [Controls](docs/CONTROLS.md), [Troubleshooting](docs/TROUBLESHOOTING.md) |
 | `game/` | No | Your game backup |
 | `runtime/` | No | Portable Python, JDK, Android build-tools, NDK, OpenXR loader, apktool, CPython for Android, ooz sources |

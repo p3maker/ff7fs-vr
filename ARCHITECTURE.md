@@ -52,7 +52,8 @@ folders from `FF7FS_*` environment variables, which the host module sets.
 Quest-only code: `native_vr/`, `quest_host/`, `quest_prep/`, `patches/apk/patch_quest.py`,
 `patches/binary/patch_libue4_quest.py`, `patches/config/Engine.ini`, `patches/lua/`, `mods/lua/`,
 `bootstrap/build_quest.py`, `bootstrap/toolchain.py`, `bootstrap/fetch_vr_toolchain.py`,
-`tools/quest_session.py`, `settings.ini`.
+`tools/quest_session.py`, `tools/quest_video_audio.py`, `Quest Video Audio.bat`, `Quest Video VR180.bat`,
+`settings.ini`.
 
 ---
 

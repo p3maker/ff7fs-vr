@@ -30,6 +30,7 @@
 #include <link.h>
 #include <pthread.h>
 #include <signal.h>
+#include <strings.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <time.h>
@@ -41,12 +42,18 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <utility>
 #include <vector>
 
 #define XR_USE_PLATFORM_ANDROID
 #define XR_USE_GRAPHICS_API_OPENGL_ES
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
+
+#include <SLES/OpenSLES.h>
+#include <SLES/OpenSLES_Android.h>
+#include <sys/stat.h>
 
 #define LOG_TAG "FF7FS_OXR"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  LOG_TAG, __VA_ARGS__)
@@ -77,6 +84,8 @@ constexpr uintptr_t kGotGlBindFramebuffer        = 0x07d19c38;
 constexpr uintptr_t kGotGlColorMask              = 0x07d19b78;
 constexpr uintptr_t kGotGlBlendFuncSeparate      = 0x07d19b80;
 constexpr uintptr_t kGotGlBlendFunc              = 0x07d19b90;
+// R_AARCH64_JUMP_SLOT slCreateEngine (llvm-readelf -r libUE4.so): UE4 AudioMixerAndroid's OpenSL ES engine
+constexpr uintptr_t kGotSlCreateEngine           = 0x07d19d28;
 
 constexpr uintptr_t kRvaGEngine                  = 0x08015eb0; // UEngine* GEngine
 constexpr uintptr_t kOffEngineStereoDevice       = 0xaf0;      // TSharedPtr<IStereoRendering>
@@ -314,6 +323,13 @@ struct OxrState {
     int64_t swapFormat = GL_SRGB8_ALPHA8;
     OxrSwapchainSet quadSwap;
     OxrSwapchainSet eyeSwap[2];
+
+    // [FF7FS local preservation] Comfort vignette as its own projection layer, excluded from Quest
+    // recordings/screenshots/casting via XR_FB_composition_layer_secure_content (the headset still shows
+    // it). Off (settings.ini [VR] hide_vignette_in_recordings = false) or extension missing: the vignette
+    // is drawn into the eye images as before.
+    bool vignetteLayerEnabled = false;
+    OxrSwapchainSet vigSwap[2];
 
     // Quad pose in LOCAL space (3200x1440 = 2.222222:1 ultrawide cinema, comfortable eye reach)
     bool quadPlaced = false;
@@ -1263,6 +1279,61 @@ bool create_swapchain_set(int32_t w, int32_t h, OxrSwapchainSet& out) {
     return true;
 }
 
+// [FF7FS local preservation] Value of a settings.ini [VR] key (last one wins); false if absent.
+// files/ff7fs_settings.ini is the same file UserSettings.lua reads.
+bool read_vr_setting(const char* key, char* out, size_t outSize) {
+    FILE* f = std::fopen("/data/user/0/com.square_enix.android_googleplay.ff7fsww/files/ff7fs_settings.ini", "r");
+    if (!f) return false;
+    bool found = false;
+    bool inVr = false;
+    const size_t keyLen = std::strlen(key);
+    char line[512];
+    while (std::fgets(line, sizeof(line), f)) {
+        char* s = line;
+        while (*s == ' ' || *s == '\t') ++s;
+        char* end = s + std::strlen(s);
+        while (end > s && (end[-1] == '\n' || end[-1] == '\r' || end[-1] == ' ' || end[-1] == '\t')) *--end = '\0';
+        if (*s == '#' || *s == ';' || *s == '\0') continue;
+        if (*s == '[') {
+            inVr = (strncasecmp(s, "[VR]", 4) == 0);
+            continue;
+        }
+        if (!inVr) continue;
+        char* eq = std::strchr(s, '=');
+        if (!eq) continue;
+        char* keyEnd = eq;
+        while (keyEnd > s && (keyEnd[-1] == ' ' || keyEnd[-1] == '\t')) --keyEnd;
+        if (static_cast<size_t>(keyEnd - s) != keyLen || strncasecmp(s, key, keyLen) != 0) continue;
+        char* v = eq + 1;
+        while (*v == ' ' || *v == '\t') ++v;
+        char* cut = std::strpbrk(v, " \t#;");
+        if (cut) *cut = '\0';
+        std::snprintf(out, outSize, "%s", v);
+        found = true;
+    }
+    std::fclose(f);
+    return found;
+}
+
+// Boolean [VR] key (true / false / on / off / 1 / 0).
+bool read_vr_bool_setting(const char* key, bool defaultValue) {
+    char v[64];
+    if (!read_vr_setting(key, v, sizeof(v))) return defaultValue;
+    if (strcasecmp(v, "false") == 0 || strcasecmp(v, "off") == 0 || std::strcmp(v, "0") == 0) return false;
+    if (strcasecmp(v, "true") == 0 || strcasecmp(v, "on") == 0 || std::strcmp(v, "1") == 0) return true;
+    return defaultValue;
+}
+
+// Integer [VR] key clamped to [lo, hi].
+long read_vr_int_setting(const char* key, long defaultValue, long lo, long hi) {
+    char v[64];
+    if (!read_vr_setting(key, v, sizeof(v))) return defaultValue;
+    char* end = nullptr;
+    long n = std::strtol(v, &end, 10);
+    if (end == v) return defaultValue;
+    return std::max(lo, std::min(hi, n));
+}
+
 bool create_action(XrActionSet set, XrActionType type, const char* name,
                    const char* loc, XrAction* out) {
     XrActionCreateInfo ci{XR_TYPE_ACTION_CREATE_INFO};
@@ -1366,6 +1437,7 @@ bool init_openxr(EGLDisplay dpy, EGLContext ctx) {
     // Enable XR_FB_display_refresh_rate & XR_EXT_performance_settings if supported by Quest 3 runtime
     bool hasRefreshRateExt = false;
     bool hasPerfSettingsExt = false;
+    bool hasSecureContentExt = false;
     uint32_t extCount = 0;
     if (XR_SUCCEEDED(xrEnumerateInstanceExtensionProperties(nullptr, 0, &extCount, nullptr)) && extCount > 0) {
         std::vector<XrExtensionProperties> availExts(extCount, {XR_TYPE_EXTENSION_PROPERTIES});
@@ -1375,10 +1447,16 @@ bool init_openxr(EGLDisplay dpy, EGLContext ctx) {
                     hasRefreshRateExt = true;
                 } else if (std::strcmp(ep.extensionName, XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME) == 0) {
                     hasPerfSettingsExt = true;
+                } else if (std::strcmp(ep.extensionName, XR_FB_COMPOSITION_LAYER_SECURE_CONTENT_EXTENSION_NAME) == 0) {
+                    hasSecureContentExt = true;
                 }
             }
         }
     }
+    bool hideVignetteInRecordings = read_vr_bool_setting("hide_vignette_in_recordings", true);
+    g_oxr.vignetteLayerEnabled = hasSecureContentExt && hideVignetteInRecordings;
+    LOGI("Comfort vignette capture exclusion: setting=%d secureContentExt=%d -> separate excluded layer=%d",
+         hideVignetteInRecordings ? 1 : 0, hasSecureContentExt ? 1 : 0, g_oxr.vignetteLayerEnabled ? 1 : 0);
 
     std::vector<const char*> exts = {
         XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME,
@@ -1389,6 +1467,9 @@ bool init_openxr(EGLDisplay dpy, EGLContext ctx) {
     }
     if (hasPerfSettingsExt) {
         exts.push_back(XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME);
+    }
+    if (g_oxr.vignetteLayerEnabled) {
+        exts.push_back(XR_FB_COMPOSITION_LAYER_SECURE_CONTENT_EXTENSION_NAME);
     }
 
     XrInstanceCreateInfoAndroidKHR androidCreateInfo{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
@@ -2324,8 +2405,13 @@ bool ensure_vignette_shader() {
     return true;
 }
 
-void draw_vr_comfort_vignette(GLuint dstFbo, int32_t w, int32_t h, const XrFovf& fov, float intensity) {
-    if (intensity <= 0.003f || dstFbo == 0 || w <= 0 || h <= 0) return;
+// ownLayer = false: blend the vignette over the eye image in dstFbo (RGB only).
+// ownLayer = true : dstFbo is the vignette layer's own image; clear it to transparent and write
+//                   unpremultiplied RGBA for the compositor to blend.
+void draw_vr_comfort_vignette(GLuint dstFbo, int32_t w, int32_t h, const XrFovf& fov, float intensity,
+                              bool ownLayer = false) {
+    if (dstFbo == 0 || w <= 0 || h <= 0) return;
+    if (intensity <= 0.003f && !ownLayer) return;
     if (!ensure_vignette_shader()) return;
 
     int32_t mode = g_vrComfortVignetteMode.load(std::memory_order_relaxed);
@@ -2359,8 +2445,10 @@ void draw_vr_comfort_vignette(GLuint dstFbo, int32_t w, int32_t h, const XrFovf&
     GLboolean prevStencil = glIsEnabled(GL_STENCIL_TEST);
     GLboolean prevCull = glIsEnabled(GL_CULL_FACE);
     GLboolean prevMask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
+    GLfloat prevClear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFb);
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, prevClear);
     glGetIntegerv(GL_VIEWPORT, prevVp);
     glGetIntegerv(GL_CURRENT_PROGRAM, &prevProg);
     glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
@@ -2378,21 +2466,31 @@ void draw_vr_comfort_vignette(GLuint dstFbo, int32_t w, int32_t h, const XrFovf&
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_STENCIL_TEST);
     glDisable(GL_CULL_FACE);
-    glEnable(GL_BLEND);
-    glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
-    if (g_origGlBlendFuncSeparate) {
-        g_origGlBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+    if (ownLayer) {
+        if (g_origGlColorMask) g_origGlColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        else                   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDisable(GL_BLEND);
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
     } else {
-        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+        glEnable(GL_BLEND);
+        glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+        if (g_origGlBlendFuncSeparate) {
+            g_origGlBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+        } else {
+            glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+        }
+        if (g_origGlColorMask) g_origGlColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+        else                   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
     }
-    if (g_origGlColorMask) g_origGlColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
-    else                   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
 
-    glUseProgram(g_vignetteProg);
-    glBindVertexArray(g_vignetteVao);
-    glUniform4f(g_vignetteLocFov, tanL, tanR, tanD, tanU);
-    glUniform4f(g_vignetteLocPar, innerRad, featherRad, maxAlpha, 0.0f);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (intensity > 0.003f) {
+        glUseProgram(g_vignetteProg);
+        glBindVertexArray(g_vignetteVao);
+        glUniform4f(g_vignetteLocFov, tanL, tanR, tanD, tanU);
+        glUniform4f(g_vignetteLocPar, innerRad, featherRad, maxAlpha, 0.0f);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
 
     // Restore exact previous GLES state
     glBindVertexArray(static_cast<GLuint>(prevVao));
@@ -2407,7 +2505,8 @@ void draw_vr_comfort_vignette(GLuint dstFbo, int32_t w, int32_t h, const XrFovf&
         glBlendFuncSeparate(static_cast<GLenum>(prevSrcRgb), static_cast<GLenum>(prevDstRgb),
                             static_cast<GLenum>(prevSrcA), static_cast<GLenum>(prevDstA));
     }
-    if (!prevBlend) glDisable(GL_BLEND);
+    glClearColor(prevClear[0], prevClear[1], prevClear[2], prevClear[3]);
+    if (prevBlend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
     if (prevCull) glEnable(GL_CULL_FACE);
     if (prevStencil) glEnable(GL_STENCIL_TEST);
     if (prevDepth) glEnable(GL_DEPTH_TEST);
@@ -2815,6 +2914,14 @@ EGLBoolean hook_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
         {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW},
         {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}
     };
+    // [FF7FS local preservation] Comfort vignette layer (see OxrState::vignetteLayerEnabled)
+    XrCompositionLayerSecureContentFB vigSecure{XR_TYPE_COMPOSITION_LAYER_SECURE_CONTENT_FB};
+    vigSecure.flags = XR_COMPOSITION_LAYER_SECURE_CONTENT_EXCLUDE_LAYER_BIT_FB;
+    XrCompositionLayerProjection vigLayer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+    XrCompositionLayerProjectionView vigViews[2] = {
+        {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW},
+        {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}
+    };
 
     bool useStereo = g_stereoMode.load(std::memory_order_relaxed) &&
                      g_stereoRenderedThisFrame.load(std::memory_order_acquire) &&
@@ -2964,6 +3071,26 @@ EGLBoolean hook_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
             bool okEyes = (g_oxr.eyeSwap[0].handle != XR_NULL_HANDLE &&
                            g_oxr.eyeSwap[1].handle != XR_NULL_HANDLE);
             float vigIntensity = g_vrVignetteIntensity.load(std::memory_order_relaxed);
+            // [FF7FS local preservation] Vignette in its own capture-excluded layer, at half the eye
+            // resolution (soft 10 deg gradient; the compositor filters it up).
+            bool vigOwnLayer = g_oxr.vignetteLayerEnabled && vigIntensity > 0.003f;
+            int32_t vigW = std::max(1, eyeW / 2);
+            int32_t vigH = std::max(1, eyeH / 2);
+            if (vigOwnLayer && (g_oxr.vigSwap[0].handle == XR_NULL_HANDLE ||
+                                g_oxr.vigSwap[0].width != vigW || g_oxr.vigSwap[0].height != vigH)) {
+                destroy_swapchain_set(g_oxr.vigSwap[0]);
+                destroy_swapchain_set(g_oxr.vigSwap[1]);
+                if (!create_swapchain_set(vigW, vigH, g_oxr.vigSwap[0]) ||
+                    !create_swapchain_set(vigW, vigH, g_oxr.vigSwap[1])) {
+                    LOGE("Vignette layer swapchains failed; drawing the vignette into the eye images");
+                    destroy_swapchain_set(g_oxr.vigSwap[0]);
+                    destroy_swapchain_set(g_oxr.vigSwap[1]);
+                    g_oxr.vignetteLayerEnabled = false;
+                    vigOwnLayer = false;
+                } else {
+                    LOGI("Vignette layer swapchains %dx%d (excluded from capture)", vigW, vigH);
+                }
+            }
             for (int eye = 0; okEyes && eye < 2; ++eye) {
                 uint32_t imgIdx = 0;
                 XrSwapchainImageAcquireInfo acq{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
@@ -2982,7 +3109,7 @@ EGLBoolean hook_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
                                              dualLayer ? "scene3d" : "cap3d");
 
                 // Meta Quest official optical-angle Comfort Vignette (3D VR Battle ONLY, never in 2D Cinema/Menus!)
-                if (vigIntensity > 0.003f) {
+                if (vigIntensity > 0.003f && !vigOwnLayer) {
                     draw_vr_comfort_vignette(g_oxr.eyeSwap[eye].fbos[imgIdx], eyeW, eyeH,
                                              submitViews[eye].fov, vigIntensity);
                 }
@@ -3002,6 +3129,41 @@ EGLBoolean hook_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
                 projLayer.viewCount = 2;
                 projLayer.views = projViews;
                 layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projLayer));
+            }
+
+            // Layer 0b: comfort vignette (same views as Layer 0, below the UI quad as before)
+            if (okEyes && vigOwnLayer) {
+                bool okVig = true;
+                for (int eye = 0; okVig && eye < 2; ++eye) {
+                    uint32_t imgIdx = 0;
+                    XrSwapchainImageAcquireInfo acq{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+                    if (XR_FAILED(xrAcquireSwapchainImage(g_oxr.vigSwap[eye].handle, &acq, &imgIdx))) {
+                        okVig = false;
+                        break;
+                    }
+                    XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+                    wi.timeout = XR_INFINITE_DURATION;
+                    xrWaitSwapchainImage(g_oxr.vigSwap[eye].handle, &wi);
+                    draw_vr_comfort_vignette(g_oxr.vigSwap[eye].fbos[imgIdx], vigW, vigH,
+                                             submitViews[eye].fov, vigIntensity, true);
+                    XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+                    xrReleaseSwapchainImage(g_oxr.vigSwap[eye].handle, &rel);
+
+                    vigViews[eye].pose = submitViews[eye].pose;
+                    vigViews[eye].fov  = submitViews[eye].fov;
+                    vigViews[eye].subImage.swapchain = g_oxr.vigSwap[eye].handle;
+                    vigViews[eye].subImage.imageRect = {{0, 0}, {vigW, vigH}};
+                    vigViews[eye].subImage.imageArrayIndex = 0;
+                }
+                if (okVig) {
+                    vigLayer.next = &vigSecure;
+                    vigLayer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT |
+                                          XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
+                    vigLayer.space = g_oxr.localSpace;
+                    vigLayer.viewCount = 2;
+                    vigLayer.views = vigViews;
+                    layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader*>(&vigLayer));
+                }
             }
 
             // Layer 1: Flat 2D Transparent UI Overlay — ALWAYS submitted in Battle VR so dynamic interactive
@@ -3307,6 +3469,368 @@ bool hook_AnalogCursor_HandleKeyUpEvent(void* self, void* slateApp, const void* 
     return g_origAnalogCursorHandleKeyUp(self, slateApp, keyEvent);
 }
 
+// ---------------------------------------------------------------------------
+// [FF7FS local preservation] Game audio recorder (settings.ini [VR] record_game_audio, default off).
+// While a capture-excluded layer is on screen (the comfort vignette, hide_vignette_in_recordings),
+// Horizon OS drops the app's audio from its own video recording (log: "WarpSwap: hasInhibitedLayer = 1"
+// -> "setInhibitAudioCapture: Inhibit audio capture"). This keeps an in-process copy of exactly what
+// UE4's AudioMixer hands to OpenSL ES (read-only: buffers are copied, never changed) in
+// Android/data/<pkg>/files/ff7fs_recordings/game-audio-<local time>.wav (+ .json with the start time),
+// for tools/quest_video_audio.py to put back into the Quest video. Stalls (game paused) are filled with
+// silence so the file keeps wall-clock time. Off: slCreateEngine is not hooked at all.
+// ---------------------------------------------------------------------------
+
+using FnSlCreateEngine      = SLresult (*)(SLObjectItf*, SLuint32, const SLEngineOption*, SLuint32,
+                                           const SLInterfaceID*, const SLboolean*);
+using FnSlObjGetInterface   = SLresult (*)(SLObjectItf, const SLInterfaceID, void*);
+using FnSlCreateAudioPlayer = SLresult (*)(SLEngineItf, SLObjectItf*, SLDataSource*, SLDataSink*, SLuint32,
+                                           const SLInterfaceID*, const SLboolean*);
+using FnSlBqEnqueue         = SLresult (*)(SLBufferQueueItf, const void*, SLuint32);
+
+FnSlCreateEngine      g_origSlCreateEngine      = nullptr;
+FnSlObjGetInterface   g_origSlObjGetInterface   = nullptr;
+FnSlCreateAudioPlayer g_origSlCreateAudioPlayer = nullptr;
+FnSlBqEnqueue         g_origSlBqEnqueue         = nullptr;
+
+std::atomic<SLObjectItf>      g_ue4SlEngineObj{nullptr};
+std::atomic<SLEngineItf>      g_ue4SlEngineItf{nullptr};
+std::atomic<SLObjectItf>      g_ue4SlPlayerObj{nullptr};
+std::atomic<SLBufferQueueItf> g_ue4SlPlayerBq{nullptr};
+
+constexpr const char* kRecDirExternal =
+    "/storage/emulated/0/Android/data/com.square_enix.android_googleplay.ff7fsww/files/ff7fs_recordings";
+constexpr const char* kRecDirInternal =
+    "/data/user/0/com.square_enix.android_googleplay.ff7fsww/files/ff7fs/recordings";
+
+struct GameAudioRecorder {
+    std::atomic<bool> formatSet{false};
+    std::atomic<bool> active{false};
+    uint32_t channels = 0;
+    uint32_t sampleRate = 0;
+    uint32_t bytesPerSample = 0;
+    uint32_t frameBytes = 0;
+    bool isFloat = false;
+    std::vector<uint8_t> ring;
+    std::atomic<uint64_t> wpos{0};
+    std::atomic<uint64_t> rpos{0};
+    std::atomic<uint64_t> droppedBytes{0};
+    std::atomic<int64_t> firstPushNs{0};
+    std::atomic<int64_t> lastPushNs{0};
+} g_rec;
+
+int64_t clock_ns(clockid_t clk) {
+    timespec ts{};
+    clock_gettime(clk, &ts);
+    return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+}
+
+// OpenSL callback thread: copy only, never block.
+void rec_push(const void* data, uint32_t size) {
+    if (!g_rec.active.load(std::memory_order_acquire) || data == nullptr || size == 0) return;
+    int64_t now = clock_ns(CLOCK_MONOTONIC);
+    int64_t unset = 0;
+    g_rec.firstPushNs.compare_exchange_strong(unset, now, std::memory_order_acq_rel);
+    g_rec.lastPushNs.store(now, std::memory_order_release);
+    const size_t ringSize = g_rec.ring.size();
+    uint64_t w = g_rec.wpos.load(std::memory_order_relaxed);
+    uint64_t r = g_rec.rpos.load(std::memory_order_acquire);
+    if (ringSize - static_cast<size_t>(w - r) < size) {
+        g_rec.droppedBytes.fetch_add(size, std::memory_order_relaxed);  // written back as silence
+        return;
+    }
+    size_t off = static_cast<size_t>(w % ringSize);
+    size_t first = std::min<size_t>(size, ringSize - off);
+    std::memcpy(g_rec.ring.data() + off, data, first);
+    if (first < size) std::memcpy(g_rec.ring.data(), static_cast<const uint8_t*>(data) + first, size - first);
+    g_rec.wpos.store(w + size, std::memory_order_release);
+}
+
+void rec_write_wav_header(FILE* f, uint64_t dataBytes) {
+    const uint32_t data32 = static_cast<uint32_t>(std::min<uint64_t>(dataBytes, 0xFFFFFFFFull - 36));
+    const uint16_t fmtTag = g_rec.isFloat ? 3 : 1;  // WAVE_FORMAT_IEEE_FLOAT / WAVE_FORMAT_PCM
+    const uint16_t ch = static_cast<uint16_t>(g_rec.channels);
+    const uint32_t rate = g_rec.sampleRate;
+    const uint32_t byteRate = rate * g_rec.frameBytes;
+    const uint16_t align = static_cast<uint16_t>(g_rec.frameBytes);
+    const uint16_t bits = static_cast<uint16_t>(g_rec.bytesPerSample * 8);
+    const uint32_t riff = data32 + 36;
+    const uint32_t fmtLen = 16;
+    std::fseek(f, 0, SEEK_SET);
+    std::fwrite("RIFF", 1, 4, f);  std::fwrite(&riff, 4, 1, f);
+    std::fwrite("WAVEfmt ", 1, 8, f); std::fwrite(&fmtLen, 4, 1, f);
+    std::fwrite(&fmtTag, 2, 1, f); std::fwrite(&ch, 2, 1, f);
+    std::fwrite(&rate, 4, 1, f);   std::fwrite(&byteRate, 4, 1, f);
+    std::fwrite(&align, 2, 1, f);  std::fwrite(&bits, 2, 1, f);
+    std::fwrite("data", 1, 4, f);  std::fwrite(&data32, 4, 1, f);
+}
+
+void mkdirs(const char* path) {
+    char tmp[512];
+    std::snprintf(tmp, sizeof(tmp), "%s", path);
+    for (char* p = tmp + 1; *p; ++p) {
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(tmp, 0771);
+            *p = '/';
+        }
+    }
+    mkdir(tmp, 0771);
+}
+
+// settings.ini [VR] game_audio_max_mb: game-audio-*.wav kept on the headset before the oldest go.
+uint64_t g_recMaxBytes = 4096ull << 20;
+
+// Deletes the oldest game-audio-*.wav (+ .json) in dir until they fit in g_recMaxBytes. Only files
+// this recorder writes are touched; names sort by their start time.
+void rec_prune(const char* dir) {
+    DIR* d = opendir(dir);
+    if (!d) return;
+    std::vector<std::pair<std::string, uint64_t>> wavs;
+    uint64_t total = 0;
+    while (dirent* e = readdir(d)) {
+        const char* n = e->d_name;
+        size_t len = std::strlen(n);
+        if (std::strncmp(n, "game-audio-", 11) != 0 || len < 15 || std::strcmp(n + len - 4, ".wav") != 0) continue;
+        std::string path = std::string(dir) + "/" + n;
+        struct stat st{};
+        if (stat(path.c_str(), &st) != 0) continue;
+        wavs.emplace_back(path, static_cast<uint64_t>(st.st_size));
+        total += static_cast<uint64_t>(st.st_size);
+    }
+    closedir(d);
+    std::sort(wavs.begin(), wavs.end());
+    for (const auto& w : wavs) {
+        if (total <= g_recMaxBytes) break;
+        std::string json = w.first.substr(0, w.first.size() - 4) + ".json";
+        if (std::remove(w.first.c_str()) == 0) {
+            std::remove(json.c_str());
+            total -= w.second;
+            LOGI("Game audio recorder: deleted old %s (%llu MB) to stay under %llu MB", w.first.c_str(),
+                 static_cast<unsigned long long>(w.second >> 20),
+                 static_cast<unsigned long long>(g_recMaxBytes >> 20));
+        }
+    }
+}
+
+void* rec_writer_thread(void*) {
+    while (g_rec.firstPushNs.load(std::memory_order_acquire) == 0) usleep(20000);
+    rec_prune(kRecDirExternal);
+    rec_prune(kRecDirInternal);
+    const int64_t t0 = g_rec.firstPushNs.load(std::memory_order_acquire);
+    const int64_t startEpochMs = (clock_ns(CLOCK_REALTIME) - (clock_ns(CLOCK_MONOTONIC) - t0)) / 1000000LL;
+
+    time_t startSec = static_cast<time_t>(startEpochMs / 1000);
+    tm lt{};
+    localtime_r(&startSec, &lt);
+    char stamp[32];
+    std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &lt);
+
+    FILE* f = nullptr;
+    char wavPath[512], jsonPath[512];
+    for (const char* dir : {kRecDirExternal, kRecDirInternal}) {
+        mkdirs(dir);
+        std::snprintf(wavPath, sizeof(wavPath), "%s/game-audio-%s.wav", dir, stamp);
+        std::snprintf(jsonPath, sizeof(jsonPath), "%s/game-audio-%s.json", dir, stamp);
+        f = std::fopen(wavPath, "wb");
+        if (f) break;
+    }
+    if (!f) {
+        LOGE("Game audio recorder: cannot create a WAV file; recording disabled");
+        g_rec.active.store(false, std::memory_order_release);
+        return nullptr;
+    }
+    if (FILE* jf = std::fopen(jsonPath, "w")) {
+        std::fprintf(jf, "{\"version\": 1, \"start_epoch_ms\": %lld, \"sample_rate\": %u, \"channels\": %u, "
+                         "\"bits\": %u, \"float\": %s, \"pid\": %d}\n",
+                     static_cast<long long>(startEpochMs), g_rec.sampleRate, g_rec.channels,
+                     g_rec.bytesPerSample * 8, g_rec.isFloat ? "true" : "false", static_cast<int>(getpid()));
+        std::fclose(jf);
+    }
+    rec_write_wav_header(f, 0);
+    LOGI("Game audio recorder: %s (%u Hz, %u ch, %u-bit %s)", wavPath, g_rec.sampleRate, g_rec.channels,
+         g_rec.bytesPerSample * 8, g_rec.isFloat ? "float" : "PCM");
+
+    std::vector<uint8_t> chunk(65536);
+    std::vector<uint8_t> zeros(65536, 0);
+    const size_t ringSize = g_rec.ring.size();
+    uint64_t bytesWritten = 0;
+    int64_t flowDeficit = 0;   // frames the file trails wall-clock while audio flows (device buffering)
+    bool haveFlowDeficit = false;
+    int64_t lastHeaderNs = clock_ns(CLOCK_MONOTONIC);
+    auto writeSilence = [&](uint64_t bytes) {
+        while (bytes > 0) {
+            size_t n = static_cast<size_t>(std::min<uint64_t>(bytes, zeros.size()));
+            std::fwrite(zeros.data(), 1, n, f);
+            bytes -= n;
+            bytesWritten += n;
+        }
+    };
+
+    for (;;) {
+        usleep(40000);
+        uint64_t w = g_rec.wpos.load(std::memory_order_acquire);
+        uint64_t r = g_rec.rpos.load(std::memory_order_relaxed);
+        bool gotData = (w != r);
+        while (r < w) {
+            size_t n = static_cast<size_t>(std::min<uint64_t>(w - r, chunk.size()));
+            size_t off = static_cast<size_t>(r % ringSize);
+            size_t first = std::min(n, ringSize - off);
+            std::memcpy(chunk.data(), g_rec.ring.data() + off, first);
+            if (first < n) std::memcpy(chunk.data() + first, g_rec.ring.data(), n - first);
+            std::fwrite(chunk.data(), 1, n, f);
+            r += n;
+            bytesWritten += n;
+            g_rec.rpos.store(r, std::memory_order_release);
+        }
+        uint64_t dropped = g_rec.droppedBytes.exchange(0, std::memory_order_relaxed);
+        if (dropped > 0) {
+            writeSilence(dropped - dropped % g_rec.frameBytes);
+            LOGW("Game audio recorder: ring full, %llu bytes written as silence",
+                 static_cast<unsigned long long>(dropped));
+        }
+
+        int64_t now = clock_ns(CLOCK_MONOTONIC);
+        int64_t elapsedFrames = (now - t0) / 1000 * static_cast<int64_t>(g_rec.sampleRate) / 1000000;
+        int64_t deficit = elapsedFrames - static_cast<int64_t>(bytesWritten / g_rec.frameBytes);
+        if (gotData) {
+            flowDeficit = deficit;
+            haveFlowDeficit = true;
+        } else if (haveFlowDeficit && now - g_rec.lastPushNs.load(std::memory_order_acquire) > 200000000LL) {
+            int64_t pad = deficit - flowDeficit;
+            if (pad > 0) writeSilence(static_cast<uint64_t>(pad) * g_rec.frameBytes);
+        }
+
+        if (now - lastHeaderNs > 2000000000LL) {
+            lastHeaderNs = now;
+            rec_write_wav_header(f, bytesWritten);
+            std::fseek(f, 0, SEEK_END);
+            std::fflush(f);
+        }
+    }
+    return nullptr;
+}
+
+std::atomic<bool> g_recStarted{false};
+
+void rec_start() {
+    if (!g_rec.formatSet.load(std::memory_order_acquire)) return;
+    bool expected = false;
+    if (!g_recStarted.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
+    // ~4 s ring: plenty for a writer that drains every 40 ms. Allocated before rec_push may run.
+    size_t ringSize = static_cast<size_t>(g_rec.sampleRate) * g_rec.frameBytes * 4;
+    ringSize -= ringSize % g_rec.frameBytes;
+    g_rec.ring.assign(ringSize, 0);
+    pthread_t th{};
+    if (pthread_create(&th, nullptr, rec_writer_thread, nullptr) == 0) {
+        pthread_detach(th);
+        g_rec.active.store(true, std::memory_order_release);
+    } else {
+        LOGE("Game audio recorder: writer thread failed");
+    }
+}
+
+bool sl_iid_equals(SLInterfaceID a, SLInterfaceID b) {
+    return a == b || (a != nullptr && b != nullptr && std::memcmp(a, b, sizeof(*a)) == 0);
+}
+
+// libOpenSLES interface tables are shared, read-only structs: patch one function slot in place.
+template <typename Fn>
+bool patch_sl_slot(const void* slotAddr, Fn replacement, Fn* outOrig) {
+    auto** slot = reinterpret_cast<void**>(const_cast<void*>(slotAddr));
+    if (*slot == reinterpret_cast<void*>(replacement)) return true;
+    if (*outOrig != nullptr && *slot != reinterpret_cast<void*>(*outOrig)) {
+        LOGW("OpenSL slot %p holds an unexpected function; not hooked", slotAddr);
+        return false;
+    }
+    long pageSize = sysconf(_SC_PAGESIZE);
+    uintptr_t page = reinterpret_cast<uintptr_t>(slot) & ~(static_cast<uintptr_t>(pageSize) - 1);
+    if (mprotect(reinterpret_cast<void*>(page), static_cast<size_t>(pageSize), PROT_READ | PROT_WRITE) != 0) {
+        LOGE("mprotect RW failed for OpenSL slot %p", slotAddr);
+        return false;
+    }
+    if (*outOrig == nullptr) *outOrig = reinterpret_cast<Fn>(*slot);
+    *slot = reinterpret_cast<void*>(replacement);
+    return true;
+}
+
+SLresult hook_slBqEnqueue(SLBufferQueueItf self, const void* buffer, SLuint32 size) {
+    if (self == g_ue4SlPlayerBq.load(std::memory_order_acquire)) rec_push(buffer, size);
+    return g_origSlBqEnqueue(self, buffer, size);
+}
+
+SLresult hook_slCreateAudioPlayer(SLEngineItf self, SLObjectItf* pPlayer, SLDataSource* src, SLDataSink* snk,
+                                  SLuint32 numItf, const SLInterfaceID* ids, const SLboolean* req) {
+    SLresult res = g_origSlCreateAudioPlayer(self, pPlayer, src, snk, numItf, ids, req);
+    if (res != SL_RESULT_SUCCESS || pPlayer == nullptr || *pPlayer == nullptr ||
+        self != g_ue4SlEngineItf.load(std::memory_order_acquire) || src == nullptr || src->pFormat == nullptr) {
+        return res;
+    }
+    uint32_t ch = 0, rate = 0, bytes = 0;
+    bool isFloat = false;
+    SLuint32 type = *static_cast<const SLuint32*>(src->pFormat);
+    if (type == SL_DATAFORMAT_PCM) {
+        auto* p = static_cast<const SLDataFormat_PCM*>(src->pFormat);
+        ch = p->numChannels; rate = p->samplesPerSec / 1000; bytes = p->containerSize / 8;
+    } else if (type == SL_ANDROID_DATAFORMAT_PCM_EX) {
+        auto* p = static_cast<const SLAndroidDataFormat_PCM_EX*>(src->pFormat);
+        ch = p->numChannels; rate = p->sampleRate / 1000; bytes = p->containerSize / 8;
+        isFloat = (p->representation == SL_ANDROID_PCM_REPRESENTATION_FLOAT);
+    }
+    if (ch == 0 || ch > 8 || rate < 8000 || (bytes != 2 && bytes != 4)) {
+        LOGW("Game audio recorder: unsupported OpenSL format type=0x%x ch=%u rate=%u bytes=%u",
+             static_cast<unsigned>(type), ch, rate, bytes);
+        return res;
+    }
+    if (g_rec.formatSet.load(std::memory_order_acquire)) {
+        if (ch != g_rec.channels || rate != g_rec.sampleRate || bytes != g_rec.bytesPerSample ||
+            isFloat != g_rec.isFloat) {
+            LOGW("Game audio recorder: new OpenSL player with another format ignored");
+            return res;
+        }
+    } else {
+        g_rec.channels = ch;
+        g_rec.sampleRate = rate;
+        g_rec.bytesPerSample = bytes;
+        g_rec.frameBytes = ch * bytes;
+        g_rec.isFloat = isFloat;
+        g_rec.formatSet.store(true, std::memory_order_release);
+    }
+    g_ue4SlPlayerObj.store(*pPlayer, std::memory_order_release);
+    LOGI("Game audio recorder: UE4 OpenSL player %p (%u Hz, %u ch, %u bytes%s)",
+         reinterpret_cast<const void*>(*pPlayer), rate, ch, bytes, isFloat ? ", float" : "");
+    return res;
+}
+
+SLresult hook_slObjGetInterface(SLObjectItf self, const SLInterfaceID iid, void* pInterface) {
+    SLresult res = g_origSlObjGetInterface(self, iid, pInterface);
+    if (res != SL_RESULT_SUCCESS || pInterface == nullptr) return res;
+    if (self == g_ue4SlEngineObj.load(std::memory_order_acquire) && sl_iid_equals(iid, SL_IID_ENGINE)) {
+        SLEngineItf eng = *static_cast<SLEngineItf*>(pInterface);
+        g_ue4SlEngineItf.store(eng, std::memory_order_release);
+        patch_sl_slot(&(*eng)->CreateAudioPlayer, hook_slCreateAudioPlayer, &g_origSlCreateAudioPlayer);
+    } else if (self == g_ue4SlPlayerObj.load(std::memory_order_acquire) &&
+               (sl_iid_equals(iid, SL_IID_BUFFERQUEUE) || sl_iid_equals(iid, SL_IID_ANDROIDSIMPLEBUFFERQUEUE))) {
+        // SLAndroidSimpleBufferQueueItf_ starts with the same Enqueue(self, buffer, size) slot.
+        SLBufferQueueItf bq = *static_cast<SLBufferQueueItf*>(pInterface);
+        if (patch_sl_slot(&(*bq)->Enqueue, hook_slBqEnqueue, &g_origSlBqEnqueue)) {
+            g_ue4SlPlayerBq.store(bq, std::memory_order_release);
+            rec_start();
+        }
+    }
+    return res;
+}
+
+SLresult hook_slCreateEngine(SLObjectItf* pEngine, SLuint32 numOptions, const SLEngineOption* options,
+                             SLuint32 numItf, const SLInterfaceID* ids, const SLboolean* req) {
+    SLresult res = g_origSlCreateEngine(pEngine, numOptions, options, numItf, ids, req);
+    if (res == SL_RESULT_SUCCESS && pEngine != nullptr && *pEngine != nullptr) {
+        g_ue4SlEngineObj.store(*pEngine, std::memory_order_release);
+        patch_sl_slot(&(**pEngine)->GetInterface, hook_slObjGetInterface, &g_origSlObjGetInterface);
+        LOGI("Game audio recorder: hooked UE4 OpenSL engine %p", reinterpret_cast<const void*>(*pEngine));
+    }
+    return res;
+}
+
 void install_hooks() {
     if (g_hooksInstalled) return;
     g_ue4Base = find_ue4_base();
@@ -3334,6 +3858,15 @@ void install_hooks() {
     if (patch_got(kVtblAnalogCursorHandleKeyDown, hook_AnalogCursor_HandleKeyDownEvent, &g_origAnalogCursorHandleKeyDown) &&
         patch_got(kVtblAnalogCursorHandleKeyUp, hook_AnalogCursor_HandleKeyUpEvent, &g_origAnalogCursorHandleKeyUp)) {
         LOGI("Hooked FStAnalogCursor::HandleKeyDown/UpEvent -> A jumps in the VR Battle HUD off HUD elements");
+    }
+
+    // [FF7FS local preservation] Game audio recorder (off unless settings.ini [VR] record_game_audio = true)
+    if (read_vr_bool_setting("record_game_audio", false)) {
+        g_recMaxBytes = static_cast<uint64_t>(read_vr_int_setting("game_audio_max_mb", 4096, 200, 65536)) << 20;
+        if (patch_got(kGotSlCreateEngine, hook_slCreateEngine, &g_origSlCreateEngine)) {
+            LOGI("Game audio recorder armed (settings.ini [VR] record_game_audio = true, max %llu MB)",
+                 static_cast<unsigned long long>(g_recMaxBytes >> 20));
+        }
     }
 
     g_hooksInstalled = ok;
