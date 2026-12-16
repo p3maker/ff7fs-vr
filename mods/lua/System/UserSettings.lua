@@ -47,6 +47,7 @@ local DEFAULTS = {
 		force_event_timing = "official", -- DEVELOPMENT ONLY: official | landing
 		buster_sword = "off", -- [FF7FS local preservation] Buster Sword (Mimic): on | zack | cloud | off (see settings.ini)
 		perf_log = false,
+		show_collision = false, -- [FF7FS local preservation] Costa del Sol collision wireframe overlay (on / off)
 	},
 	controls = {
 		mouse_sensitivity = 1.0,

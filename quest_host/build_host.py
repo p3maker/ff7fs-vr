@@ -33,6 +33,9 @@ SETTINGS_INI = ROOT / "settings.ini"
 PAKS_REL = "UE4Game/Game/Game/Saved/Paks"
 ENGINE_INI_REL = "UE4Game/Game/Game/Saved/Config/Android/Engine.ini"
 RETIRED_PAKS = ("pakchunk9980_events-Android_ASTC_P.pak",)
+# Optional large scenario PAKs (e.g. Costa del Sol, 2.85 GB) are deployed via quest_session.py
+# directly into Saved/Paks; embedding them in base.apk exceeds ZIP32/zipalign limits.
+MAX_EMBED_PAK_BYTES = 64 * 1048576
 
 
 def build_host_lib() -> Path:
@@ -78,7 +81,12 @@ def _write_tar(members: dict[str, bytes], name: str) -> Path:
 def build_mods_payload() -> Path:
     from tools.quest_session import patched_engine_ini, read_settings
     engine = MODS_DIR / "Engine.ini"
-    paks = sorted(MODS_DIR.glob("*.pak"))
+    # Optional local scenario PAKs (pakchunk98*, e.g. Costa del Sol city/audio/gameplay) are
+    # deployed directly to Saved/Paks via quest_session.py and never embedded inside base.apk.
+    paks = [
+        p for p in sorted(MODS_DIR.glob("*.pak"))
+        if p.stat().st_size <= MAX_EMBED_PAK_BYTES and not p.name.startswith("pakchunk98")
+    ]
     if not engine.is_file() or not paks:
         raise FileNotFoundError("build/mods is incomplete. Run `python bootstrap/build_quest.py` first.")
     members = {f"{PAKS_REL}/{p.name}": p.read_bytes() for p in paks}

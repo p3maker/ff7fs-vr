@@ -9,6 +9,11 @@ from __future__ import annotations
 QUEST_PATCHES = [
     (0x03E06108, bytes.fromhex("0041211e"), bytes.fromhex("0041201e"),
      "JoystickAxisEvent AXIS_Y fneg s0, s8 -> fmov s0, s8 (Nimbus LeftY)"),
+    # AStPersonCharacterManager::DebugBotSpawn (0x602c344) gates on BattleRule->vtable[+0x558] ->
+    # GameMode->vtable[+0xc08] (0x5ec7908: mov w0, wzr; ret in Shipping). Bypassing ONLY this check
+    # lets Costa del Sol spawn official AI bots via DebugBotSpawn without altering global IsDebugMode.
+    (0x0602C3AC, bytes.fromhex("e0130036"), bytes.fromhex("1f2003d5"),
+     "AStPersonCharacterManager::DebugBotSpawn bypass Shipping IsDebugMode=false gate (tbz -> nop)"),
 ]
 
 

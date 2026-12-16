@@ -1,7 +1,7 @@
 {
   "source": "emulador-pc-git",
-  "source_revision": "3acf55599749e2098af7c9f3c5bcb0752cad3547",
-  "synced_at": "2026-12-13T03:46:46Z",
+  "source_revision": "83625950f8faeb21f6ba20119897b90b69d84be1",
+  "synced_at": "2026-12-16T23:32:34Z",
   "note": "Do not edit these files here. Change them in emulador-pc-git and run tools/sync_from_pcgit.py.",
   "files": {
     ".gitattributes": "463162d966ab3b3bb08d5bddb6b5647645c6835af3c8499cde8b1bee1c8ed6c7",
@@ -32,10 +32,10 @@
     "mods/paks/pak_v9.py": "1bc582b0a594b82492c3d53b77873ffe41188ef1d280b482931f6c23f826418d",
     "patches/ptbr_overrides.json": "1fec7318629c74807ef11b5f521285a74e2f33f158a0365bd30069e1c057e25d",
     "patches/apk/patch_base.py": "020172011eedea466585872e0e931f30a105b77c72555e7f997e7574d4049c54",
-    "patches/binary/patch_libue4.py": "6a3f1c59b8de5608e48185bcb8a4753b26e04242648eb70c522d8df42af743c1",
+    "patches/binary/patch_libue4.py": "3f6d2831878ecc92bc3f5b486dd5d6c3e5b9aa01af7bd8d1493a9009355e4ae8",
     "patches/binary/patch_libue4_nav_dynamic.py": "a0a7c01126bdbcb364431072520c99681a1e61f255c835cce5f9bd99ef89a30f",
     "patches/binary/patch_libue4_nav_world.py": "17a51202b289a63f9375081f7535ba9d1e08e4544be818fc78d4a36c76147712",
-    "patches/binary/patch_manifest.json": "5ede2986ac250b6f89ced1e7c7674438bdc2cda913a8d692ded5d4bed4460149",
+    "patches/binary/patch_manifest.json": "25201f15170853b79d1a9210b2b6da739400413cc57ecd5a36491813bfec1c8a",
     "tools/apply_lua_patches.py": "b2a9255b149b1b6323ee903ffe65bc7dfd80ea0a1d265fb9715ffb2986b4aa71",
     "tools/dev_lua.py": "d0fbd896d7bb99e0738909332f22da7ce10a45a6a5dcdc5bac308e82d1f1443c",
     "tools/laya_logo_uasset.py": "e24c9ceec20d4f45d4df66215ae0bc69f27428508e2247de3ee88d37ad8223c4",

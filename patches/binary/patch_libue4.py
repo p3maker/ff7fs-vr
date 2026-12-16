@@ -46,6 +46,12 @@ PATCHES_1025 = [
 # v1.0.25 (identical surrounding code; the Ninja cipher table at GVA 0x02042928 is unchanged,
 # index 3 is still 0x021d4314 AES-128-CBC).
 PATCHES_1028 = [
+    # [FF7FS local preservation] The optional Costa mode is the only caller.
+    # AStPersonCharacterManager::DebugBotSpawn (0x602c344) gates on BattleRule->vtable[+0x558] ->
+    # GameMode->vtable[+0xc08] (0x5ec7908: mov w0, wzr; ret in Shipping). Bypassing ONLY this check
+    # lets Costa del Sol spawn official AI bots via DebugBotSpawn without altering global IsDebugMode.
+    (0x0602C3AC, bytes.fromhex("e0130036"), bytes.fromhex("1f2003d5"),
+     "AStPersonCharacterManager::DebugBotSpawn bypass Shipping IsDebugMode=false gate (tbz -> nop)"),
     (0x05F597DC, PATCHES_1025[0][1], PATCHES_1025[0][2], "GetAlwaysLoadSubLevelNames Loop1"),
     (0x05F598E4, PATCHES_1025[1][1], PATCHES_1025[1][2], "GetAlwaysLoadSubLevelNames Loop2"),
     (0x0636485C, PATCHES_1025[2][1], PATCHES_1025[2][2], "AStLevelScriptActor::BeginPlay enable LSV on ListenServer"),

@@ -1,0 +1,131 @@
+--- a/Lobby/ModeSelect/ModeSelectPresenter.lua
++++ b/Lobby/ModeSelect/ModeSelectPresenter.lua
+@@ -52,7 +52,88 @@
+ 	-----------------------------------------------------
+ 	-- initializeListener
+ 	-----------------------------------------------------
++	-- [FF7FS local preservation] Optional Costa sector, identified by its mounted material.
++	-- Text style is copied from the first text widget inside the official training button.
++	function MyClass:ff7fsFindText( widget, depth )
++		if not isValid( widget ) or depth > 6 then return nil end
++		local ok, font = pcall( function() return widget.Font end )
++		if ok and font ~= nil then return widget end
++		local okCount, count = pcall( function() return widget:GetChildrenCount() end )
++		if not okCount or not count then return nil end
++		for i = 0, count - 1 do
++			local found = self:ff7fsFindText( widget:GetChildAt( i ), depth + 1 )
++			if found then return found end
++		end
++		return nil
++	end
++
++	function MyClass:ff7fsAddCostaButton()
++		local marker = slua.loadObject( "/Game/ScenarioMods/Costa/M_Costa.M_Costa" )
++		if not isValid( marker ) then return end
++		local training = self._modeSelectView:getUIRef( "traningButton" )
++		local original = training.Slot
++		local size = original:GetSize()
++		local position = original:GetPosition()
++		local button = ExButton()
++		local label = ExTextBlock()
++		local font = FontHolder.getInstance():getFontData( Define.FontName.DEFAULT_MEDIUM_WHITE )
++		if font then label:SetFontDataAsset( font ) end
++		label:SetText( "Costa" )
++		local source = self:ff7fsFindText( training, 0 )
++		if source then
++			pcall( function()
++				label:SetFont( source.Font )
++				label:SetColorAndOpacity( source.ColorAndOpacity )
++				label:SetJustification( source.Justification )
++			end )
++		end
++		label:SetVisibility( ESlateVisibility.HitTestInvisible )
++		button:SetStyle( training.WidgetStyle )
++		button:AddChild( label )
++		button.OnClicked:Add( function()
++			ff7fsLog( "[Costa] Button clicked" )
++			local okClick, errClick = pcall( self.onClickedTraningButton, self, true )
++			if not okClick then ff7fsLog( "[Costa] Click: " .. tostring( errClick ) ) end
++		end )
++		local slot = training:GetParent():AddChildToCanvas( button )
++		slot:SetAnchors( original:GetAnchors() )
++		slot:SetAlignment( original:GetAlignment() )
++		slot:SetAutoSize( false )
++		slot:SetSize( size )
++		slot:SetPosition( FVector2D( position.X - size.X - 8, position.Y ) )
++		slot:SetZOrder( original:GetZOrder() )
++		self._ff7fsCostaButton = button
++		-- Log the neighbouring button slots once, to check the Costa button does not overlap them.
++		local parent = training:GetParent()
++		for i = 0, parent:GetChildrenCount() - 1 do
++			local child = parent:GetChildAt( i )
++			local okSlot, p = pcall( function() return child.Slot:GetPosition() end )
++			local okSize, z = pcall( function() return child.Slot:GetSize() end )
++			if okSlot and okSize then
++				local okZ, order = pcall( function() return child.Slot:GetZOrder() end )
++				ff7fsLog( string.format( "[Costa] Menu slot %s pos=(%.0f,%.0f) size=(%.0f,%.0f) z=%s", tostring( child ), p.X, p.Y, z.X, z.Y, tostring( okZ and order ) ) )
++			end
++		end
++	end
++
++	-- [FF7FS local preservation] Costa reuses the training rule, so the official view puts the selection
++	-- cursor on the training button; move it (and the mode text) to the Costa button while Costa is chosen.
++	function MyClass:ff7fsRefreshCostaCursor()
++		if not isValid( self._ff7fsCostaButton ) then return end
++		local view = self._modeSelectView
++		local costa = LocalStorage.getBooleanForKey( Define.LocalStorageTableName.MAIN, "ff7fsLocalCostaSelected", false )
++		local target = costa and self._ff7fsCostaButton or view:getUIRef( "traningButton" )
++		local cursor = view:getUIRef( "selectCursor" )
++		if cursor:GetParent() ~= target:GetParent() then return end
++		cursor.Slot:SetPosition( target.Slot:GetPosition() )
++		cursor.Slot:SetSize( target.Slot:GetSize() )
++		cursor.Slot:SetZOrder( target.Slot:GetZOrder() + 1 )
++		if costa then view:setText( "Costa", "selectedModeText" ) end
++	end
++
+ 	function MyClass:initializeListener()
++		local ok, err = pcall( self.ff7fsAddCostaButton, self )
++		if not ok then ff7fsLog( "[Costa] Menu: " .. tostring( err ) ) end
+ 
+ 		self._modeSelectView:addListener( "backgroundButtonPanel", "OnReleased", handler( self, self.onReleasedBackgroundTouchPanel ) )
+ 
+@@ -425,7 +506,7 @@
+ 	-----------------------------------------------------
+ 	-- onClickedTraningButton
+ 	-----------------------------------------------------
+-	function MyClass:onClickedTraningButton()
++	function MyClass:onClickedTraningButton( costa )
+ 
+ 		if WindowManager.getInstance():isRunnning() then
+ 
+@@ -437,9 +518,12 @@
+ 			return
+ 		end
+ 
++		LocalStorage.setBooleanForKey( Define.LocalStorageTableName.MAIN, "ff7fsLocalCostaSelected", costa == true )
+ 		local battleModeData = self._lobbyModel:getAvailableBattleModeDataByCategory( Define.BattleModeCategory.TRAINING )
+ 
+ 		self._lobbyModel:setBattleRule( battleModeData.modeId, Define.JoinType.TRIO_MODE, self._lobbyModel._isAutoMatching, battleModeData.mapId )
++		local okCursor, errCursor = pcall( self.ff7fsRefreshCostaCursor, self )
++		if not okCursor then ff7fsLog( "[Costa] Cursor: " .. tostring( errCursor ) ) end
+ 	end
+ 
+ 	-----------------------------------------------------
+@@ -575,6 +659,9 @@
+ 	-- EVENT_setBattleRule
+ 	-----------------------------------------------------
+ 	function MyClass:EVENT_setBattleRule( param )
++		if param.battleMode ~= Define.OutGameMode.TRAINING then
++			LocalStorage.setBooleanForKey( Define.LocalStorageTableName.MAIN, "ff7fsLocalCostaSelected", false )
++		end
+ 
+ 		self._modeSelectView:playSwitchAnimation()
+ 
+@@ -582,6 +669,7 @@
+ 		self._modeSelectView:setVisibleAutoMatchingByJoinType( param.joinType, param.battleMode )
+ 		self._modeSelectView:setVisibleEventDemand( param.joinType, param.battleMode )
+ 		self._modeSelectView:setVisibleChangeMapRemainTimer( param.visibleRemainTimer )
++		if param.battleMode == Define.OutGameMode.TRAINING then pcall( self.ff7fsRefreshCostaCursor, self ) end
+ 	end
+ 
+ 	-----------------------------------------------------

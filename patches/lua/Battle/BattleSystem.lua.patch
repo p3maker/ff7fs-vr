@@ -18,7 +18,7 @@
  
  		self._scene = scene
  
-@@ -86,12 +92,33 @@
+@@ -86,12 +92,35 @@
  
  		self._tickHandler = handler( self,self.tick )
  		TickFrameManager.getInstance():registerTickFunc( Define.TickFramePriority.SCENE, self._tickHandler )
@@ -47,20 +47,1069 @@
 +		pcall( self.ff7fsCleanupVrFirstPerson, self )
 +		pcall( self.ff7fsCleanupVrSpecCam, self )
 +
++		-- [FF7FS local preservation] Stop optional Costa del Sol BGM before leaving Battle/Training
++		pcall( self.ff7fsStopCostaMusic, self )
 +		-- [FF7FS local preservation] Return automatically to 2D Cinema when leaving Battle/Training
 +		if ff7fsSetVrBattleMode then ff7fsSetVrBattleMode( false ) end
  
  		self._announceFunction = nil
  		self._battleEventFunction = nil
-@@ -133,8 +160,1424 @@
+@@ -133,8 +162,2471 @@
  	-----------------------------------------------------
  	-- tick
  	-----------------------------------------------------
++	-- [FF7FS local preservation] Stream the optional Costa sector above the training spawn.
++	-- Only after the lobby "Costa" button (ModeSelectPresenter); off otherwise, so Training is unchanged.
++	-- LoadLevelInstanceBlocking( WorldContextObject, LevelName, Location, Rotation, bVisible, out bOutSuccess )
++	-- per the 1.0.28 libUE4.so reflection data. The Costa level origin is its entry point on the paving
++	-- (mods-cenario-local/costa_city_spawn.py); 150 m keeps its seabed (~70 m below) clear of the arena.
++	function MyClass:ff7fsEnterCosta()
++		local state = UEDataStore.getPlayerState()
++		local player = state and state:GetCurrentCharacter()
++		if not isValid( player ) then return end
++		self._ff7fsCostaChecked = true
++		if self._battleDataStore._battleMode ~= EStBattleMode.Training then return end
++		if not LocalStorage.getBooleanForKey( Define.LocalStorageTableName.MAIN, "ff7fsLocalCostaSelected", false ) then return end
++		LocalStorage.setBooleanForKey( Define.LocalStorageTableName.MAIN, "ff7fsLocalCostaSelected", false )
++		local spawn = player:K2_GetActorLocation()
++		-- 6 km beside the arena (and 150 m up): the arena's StMapWorldWall_BP boxes surround only the arena,
++		-- and switching their collision off from Lua aborted the game (C++ exception through slua glue).
++		local base = FVector( spawn.X + 600000, spawn.Y, spawn.Z + 15000 )
++		self._ff7fsCostaSpawn = spawn
++		local level, ok = LevelStreamingDynamic.LoadLevelInstanceBlocking( UEDataStore.getWorldContext(),
++			"/Game/ScenarioMods/Costa/Costa", base, FRotator( 0, 0, 0 ), true, true )
++		if not ok or not isValid( level ) then ff7fsLog( "[Costa] Sector load failed" ) return end
++		-- Stream optional NavMeshBoundsVolume sublevel (pakchunk9814_CostaGameplay) at the exact same base
++		-- so Training's dynamic StRecastNavMeshBot builds navigation tiles from Costa's solid geometry.
++		pcall( function()
++			local navLvl, navOk = LevelStreamingDynamic.LoadLevelInstanceBlocking( UEDataStore.getWorldContext(),
++				"/Game/ScenarioMods/CostaGameplay/CostaGameplay", base, FRotator( 0, 0, 0 ), true, true )
++			self._ff7fsCostaNavLevel = navLvl
++			ff7fsLog( "[Costa] NavMeshBounds sublevel load ok=" .. tostring( navOk ) )
++		end )
++		-- The level is loaded, but its components (and their collision) are added to the world over
++		-- the next frames. Keep the player in the arena until the entry floor really blocks a trace.
++		self._ff7fsCostaLevel = level
++		self._ff7fsCostaBase = base
++		self._ff7fsCostaWait = 0
++		self._ff7fsCostaNextLog = 0
++		self._ff7fsCostaPending = true
++		ff7fsLog( "[Costa] Sector loading, waiting for its floor" )
++	end
++
++	-- Read-only report of the arena world walls (Training_Collision: StMapWorldWall_BP_*), relative to the
++	-- training spawn, to confirm they stay clear of the Costa sector. Nothing is modified: changing their
++	-- collision from Lua aborted the game twice (12/12/2026).
++	function MyClass:ff7fsLogArenaWalls()
++		local actors = GameplayStatics.GetAllActorsOfClass( UEDataStore.getWorldContext(), import( "Actor" ), nil )
++		local total = actors and actors:Num() or 0
++		local spawn = self._ff7fsCostaSpawn
++		local walls = 0
++		for i = 0, total - 1 do
++			local actor = actors:Get( i )
++			local path = KismetSystemLibrary.GetPathName( actor )
++			if string.find( path, "StMapWorldWall", 1, true ) then
++				walls = walls + 1
++				-- AActor::GetActorBounds( bOnlyCollidingComponents, out Origin, out BoxExtent, bIncludeFromChildActors );
++				-- GameplayStatics.GetActorBounds is not exposed in this slua (nil).
++				local origin, extent = actor:GetActorBounds( true, FVector(), FVector(), false )
++				ff7fsLog( string.format( "[Costa] Arena wall %s centre=(%.0f,%.0f,%.0f) half=(%.0f,%.0f,%.0f)", path,
++					origin.X - spawn.X, origin.Y - spawn.Y, origin.Z - spawn.Z, extent.X, extent.Y, extent.Z ) )
++			end
++		end
++		ff7fsLog( string.format( "[Costa] Actors checked: %d, arena walls: %d", total, walls ) )
++	end
++
++	-- Diagnostics for the first two minutes in Costa (one line per second): position from the entry,
++	-- capsule half height, the floor the movement component stands on, and what blocks 2 m ahead.
++	function MyClass:ff7fsAuditCostaMovement()
++		local player = UEDataStore.getPlayerState():GetCurrentCharacter()
++		local movement = player:GetMovementComponent()
++		local base = self._ff7fsCostaBase
++		local loc = player:K2_GetActorLocation()
++		local v = player:GetVelocity()
++		local half = "?"
++		pcall( function() half = string.format( "%.0f", player.CapsuleComponent:GetScaledCapsuleHalfHeight() ) end )
++		local floor = "?"
++		pcall( function()
++			local f = movement.CurrentFloor
++			floor = string.format( "%s walk=%s dist=%.1f %s", tostring( f.bBlockingHit ), tostring( f.bWalkableFloor ), f.FloorDist,
++				f.HitResult.Component and KismetSystemLibrary.GetPathName( f.HitResult.Component ) or "none" )
++		end )
++		local ahead = "none"
++		pcall( function()
++			local types = StBattleLibrary.GetEmptyTraceSignalObjectTypes()
++			types:Add( StBattleLibrary.ConvertToObjectType( ECollisionChannel.ECC_WorldStatic ) )
++			types:Add( StBattleLibrary.ConvertToObjectType( ECollisionChannel.ECC_WorldDynamic ) )
++			local dir = player:GetActorForwardVector()
++			local from = FVector( loc.X, loc.Y, loc.Z )
++			local to = FVector( loc.X + dir.X * 200, loc.Y + dir.Y * 200, loc.Z )
++			local isHit, hit = CommonUtility.useLineTraceSingle( from, to, types, StBattleLibrary.GetEmptyTraceSignalIgnoreActors(), true )
++			if isHit == true and hit ~= nil then
++				ahead = string.format( "%.0fcm %s", hit.Distance, hit.Component and KismetSystemLibrary.GetPathName( hit.Component ) or "?" )
++			end
++		end )
++		ff7fsLog( string.format( "[Costa] Pos=(%.0f,%.0f,%.0f) mode=%s half=%s v=%.0f floor[%s] ahead[%s]",
++			loc.X - base.X, loc.Y - base.Y, loc.Z - base.Z, tostring( movement.MovementMode ), half,
++			math.sqrt( v.X * v.X + v.Y * v.Y ), floor, ahead ) )
++	end
++
++	-- Fall guard (Costa only): the player must never stay under the town. The sea surface is 979 cm
++	-- under the entry floor (costa_city_sectors centre vs costa_city_spawn point). Every 0.15 s a spot
++	-- where the player walks on a floor less than 30 cm under the sea surface is kept as safe (the last
++	-- 40, never cleared). When the feet stay more than 50 cm under the sea surface for 0.3 s (sea-floor
++	-- plate, deep water, falling under the town), the player goes back to the safe spot about 2 s old,
++	-- or to the entry point, and the newer spots are dropped so a repeated fall goes further back.
++	function MyClass:ff7fsCostaFallGuard( dt )
++		self._ff7fsCostaGuardClock = ( self._ff7fsCostaGuardClock or 0 ) + dt
++		if self._ff7fsCostaGuardClock < 0.15 then return end
++		local step = self._ff7fsCostaGuardClock
++		self._ff7fsCostaGuardClock = 0
++		local player = UEDataStore.getPlayerState():GetCurrentCharacter()
++		local movement = player:GetMovementComponent()
++		local base = self._ff7fsCostaBase
++		local loc = player:K2_GetActorLocation()
++		local feet = loc.Z - 92 - base.Z
++		local sea = -979
++		local history = self._ff7fsCostaSafe or {}
++		self._ff7fsCostaSafe = history
++		if feet < sea - 50 then
++			self._ff7fsCostaLow = ( self._ff7fsCostaLow or 0 ) + step
++			if self._ff7fsCostaLow < 0.3 then return end
++			self._ff7fsCostaLow = 0
++			local index = math.max( 1, #history - 13 )
++			local back = history[ index ] or FVector( base.X, base.Y, base.Z + 150 )
++			for i = #history, index, -1 do table.remove( history, i ) end
++			ff7fsLog( string.format( "[Costa] Below the surface at (%.0f,%.0f,%.0f); back to (%.0f,%.0f,%.0f), %d safe spots left",
++				loc.X - base.X, loc.Y - base.Y, loc.Z - base.Z, back.X - base.X, back.Y - base.Y, back.Z - base.Z, #history ) )
++			player:K2_SetActorLocation( FVector( back.X, back.Y, back.Z + 50 ), false, FHitResult(), true )
++			-- UMovementComponent::StopMovementImmediately(), no parameters (present in libUE4.so 1.0.28).
++			pcall( function() movement:StopMovementImmediately() end )
++			return
++		end
++		self._ff7fsCostaLow = 0
++		if movement.MovementMode ~= EMovementMode.MOVE_Walking or feet < sea + 30 then return end
++		local floor = movement.CurrentFloor
++		if not floor.bBlockingHit or not floor.HitResult.Component then return end
++		if string.find( KismetSystemLibrary.GetPathName( floor.HitResult.Component ), "PersistentLevel.Bounds", 1, true ) then return end
++		table.insert( history, FVector( loc.X, loc.Y, loc.Z ) )
++		if #history > 40 then table.remove( history, 1 ) end
++	end
++
++	-- Unstuck assist (Costa only): overlapping Rebirth floor pieces can trap the capsule inside them
++	-- (CurrentFloor distance around -34 cm). After about a second that deep, lift the player 40 cm.
++	function MyClass:ff7fsCostaUnstuck( dt )
++		local player = UEDataStore.getPlayerState():GetCurrentCharacter()
++		local floor = player:GetMovementComponent().CurrentFloor
++		if floor.bBlockingHit and floor.FloorDist < -20 then
++			self._ff7fsCostaStuck = ( self._ff7fsCostaStuck or 0 ) + dt
++		else
++			self._ff7fsCostaStuck = 0
++		end
++		if self._ff7fsCostaStuck > 1 then
++			self._ff7fsCostaStuck = 0
++			local loc = player:K2_GetActorLocation()
++			player:K2_SetActorLocation( FVector( loc.X, loc.Y, loc.Z + 40 ), false, FHitResult(), true )
++			ff7fsLog( string.format( "[Costa] Unstuck: lifted 40 cm (floor distance %.0f cm)", floor.FloorDist ) )
++		end
++	end
++
++	-- Blocked log (Costa only, whole visit): movement input held but the character barely moves for
++	-- 0.6 s while walking. Logs the position from the entry, the input direction and what three line
++	-- traces 150 cm along it hit (knee, waist, head), once per spot (until the player moves 2 m away),
++	-- at most 300 times, to locate invisible barriers. APawn::GetLastMovementInputVector() takes no
++	-- parameters (UFUNCTION name present in libUE4.so 1.0.28, UE 4.25 Pawn.h).
++	function MyClass:ff7fsCostaBlockLog( dt )
++		if ( self._ff7fsCostaBlockCount or 0 ) >= 300 then return end
++		local player = UEDataStore.getPlayerState():GetCurrentCharacter()
++		local movement = player:GetMovementComponent()
++		local input = player:GetLastMovementInputVector()
++		local size = math.sqrt( input.X * input.X + input.Y * input.Y )
++		if size < 0.3 then
++			pcall( function()
++				local acc = movement:GetCurrentAcceleration()
++				local asz = math.sqrt( acc.X * acc.X + acc.Y * acc.Y )
++				if asz > 10 then
++					input = acc
++					size = asz
++				end
++			end )
++		end
++		local v = player:GetVelocity()
++		local speed = math.sqrt( v.X * v.X + v.Y * v.Y )
++		local loc = player:K2_GetActorLocation()
++		local last = self._ff7fsCostaBlockAt
++		if last and ( loc.X - last.X ) ^ 2 + ( loc.Y - last.Y ) ^ 2 < 40000 then return end
++		if size < 0.3 or speed > 40 or movement.MovementMode ~= EMovementMode.MOVE_Walking then
++			self._ff7fsCostaBlockTime = 0
++			return
++		end
++		self._ff7fsCostaBlockTime = ( self._ff7fsCostaBlockTime or 0 ) + dt
++		if self._ff7fsCostaBlockTime < 0.6 then return end
++		self._ff7fsCostaBlockTime = 0
++		self._ff7fsCostaBlockAt = FVector( loc.X, loc.Y, loc.Z )
++		self._ff7fsCostaBlockCount = ( self._ff7fsCostaBlockCount or 0 ) + 1
++		local dx, dy = input.X / size, input.Y / size
++		local types = StBattleLibrary.GetEmptyTraceSignalObjectTypes()
++		types:Add( StBattleLibrary.ConvertToObjectType( ECollisionChannel.ECC_WorldStatic ) )
++		types:Add( StBattleLibrary.ConvertToObjectType( ECollisionChannel.ECC_WorldDynamic ) )
++		local hits = {}
++		for _, dz in ipairs( { -60, 0, 70 } ) do
++			local text = "none"
++			pcall( function()
++				local from = FVector( loc.X, loc.Y, loc.Z + dz )
++				local to = FVector( loc.X + dx * 150, loc.Y + dy * 150, loc.Z + dz )
++				local isHit, hit = CommonUtility.useLineTraceSingle( from, to, types, StBattleLibrary.GetEmptyTraceSignalIgnoreActors(), true )
++				if isHit == true and hit ~= nil then
++					local path = hit.Component and KismetSystemLibrary.GetPathName( hit.Component ) or "?"
++					text = string.format( "%.0fcm %s", hit.Distance, string.match( path, "PersistentLevel%.([^%.]+)" ) or path )
++				end
++			end )
++			table.insert( hits, text )
++		end
++		local base = self._ff7fsCostaBase
++		ff7fsLog( string.format( "[Costa] Blocked at (%.0f,%.0f,%.0f) dir=(%.2f,%.2f) knee[%s] waist[%s] head[%s]",
++			loc.X - base.X, loc.Y - base.Y, loc.Z - base.Z, dx, dy, hits[1], hits[2], hits[3] ) )
++	end
++
++	-- [FF7FS local preservation] Costa del Sol background music using the official FF7FS album track
++	-- (DT_SoundItemMaster 101100011 = "Costa del Sol" -> DT_SoundMaster BGM_06_Start_Initial / BGM_06_Start /
++	-- BGM_06_End -> /Game/Sound/BGM/BGM_06_Cue.BGM_06_Cue, SoundClass/Concurrency SC_Bgm).
++	-- Yields whenever FF7FS plays a monster/boss/victory BGM event (StSoundLibrary.GetPlayingBgmEvent, 0x671b5f0)
++	-- and resumes Costa del Sol once no other game BGM event is active.
++	function MyClass:ff7fsCostaMusic( dt )
++		local ctx = UEDataStore.getWorldContext()
++		if not isValid( ctx ) then return end
++
++		if not self._ff7fsCostaBgmInit then
++			self._ff7fsCostaBgmInit = true
++			self._ff7fsCostaBgmPoll = 0
++			self._ff7fsCostaBgmCooldown = 1.0
++			self._ff7fsCostaBgmLastEvent = ""
++			self._ff7fsCostaBgmYielded = false
++			self._ff7fsCostaBgmResumeTries = 0
++			local cur = StSoundLibrary.GetPlayingBgmEvent( ctx ) or ""
++			if cur == "BGM_Tutorial_Start" then
++				pcall( function() SoundManager.getInstance():sendEvent( "BGM_Tutorial_End" ) end )
++			end
++			pcall( function() SoundManager.getInstance():resetAllBgmSuspension() end )
++			pcall( function() SoundManager.getInstance():sendEvent( "BGM_06_Start_Initial" ) end )
++			local after = StSoundLibrary.GetPlayingBgmEvent( ctx ) or ""
++			ff7fsLog( "[Costa] Official album BGM started (101100011 / BGM_06_Start_Initial, cur=" .. tostring( after ) .. ")" )
++			return
++		end
++
++		if ( self._ff7fsCostaBgmCooldown or 0 ) > 0 then
++			self._ff7fsCostaBgmCooldown = self._ff7fsCostaBgmCooldown - dt
++		end
++
++		self._ff7fsCostaBgmPoll = ( self._ff7fsCostaBgmPoll or 0 ) + dt
++		if self._ff7fsCostaBgmPoll < 0.25 then return end
++		self._ff7fsCostaBgmPoll = 0
++
++		local cur = StSoundLibrary.GetPlayingBgmEvent( ctx ) or ""
++		if cur == "BGM_Tutorial_Start" then
++			pcall( function() SoundManager.getInstance():sendEvent( "BGM_Tutorial_End" ) end )
++			cur = ""
++		end
++
++		local isCosta = ( cur == "BGM_06_Start_Initial" or cur == "BGM_06_Start" )
++		if isCosta then
++			self._ff7fsCostaBgmResumeTries = 0
++			if self._ff7fsCostaBgmYielded then
++				self._ff7fsCostaBgmYielded = false
++				ff7fsLog( "[Costa] BGM active again (" .. tostring( cur ) .. ") after: " .. tostring( self._ff7fsCostaBgmLastEvent ) )
++				self._ff7fsCostaBgmLastEvent = ""
++			end
++			return
++		end
++
++		if cur ~= "" and cur ~= "None" then
++			if not self._ff7fsCostaBgmYielded or self._ff7fsCostaBgmLastEvent ~= cur then
++				self._ff7fsCostaBgmYielded = true
++				self._ff7fsCostaBgmLastEvent = cur
++				self._ff7fsCostaBgmResumeTries = 0
++				ff7fsLog( "[Costa] BGM yielding to game BGM event: " .. tostring( cur ) )
++			end
++			return
++		end
++
++		-- No BGM currently playing (e.g. monster/boss BGM just ended): resume official Costa del Sol
++		if self._ff7fsCostaVictory then return end
++		if ( self._ff7fsCostaBgmCooldown or 0 ) > 0 then return end
++
++		self._ff7fsCostaBgmResumeTries = ( self._ff7fsCostaBgmResumeTries or 0 ) + 1
++		if self._ff7fsCostaBgmResumeTries > 4 then
++			self._ff7fsCostaBgmCooldown = 10.0
++			return
++		end
++		local ev = ( self._ff7fsCostaBgmResumeTries == 1 ) and "BGM_06_Start" or "BGM_06_Start_Initial"
++		self._ff7fsCostaBgmCooldown = 1.5
++		pcall( function() SoundManager.getInstance():sendEvent( ev ) end )
++		if self._ff7fsCostaBgmYielded then
++			self._ff7fsCostaBgmYielded = false
++			ff7fsLog( "[Costa] BGM resuming (" .. ev .. ") after game BGM event: " .. tostring( self._ff7fsCostaBgmLastEvent ) )
++			self._ff7fsCostaBgmLastEvent = ""
++		else
++			ff7fsLog( "[Costa] BGM restarted (" .. ev .. ")" )
++		end
++	end
++
++	function MyClass:ff7fsStopCostaMusic()
++		local wasInit = self._ff7fsCostaBgmInit
++		self._ff7fsCostaBgmInit = nil
++		self._ff7fsCostaBgmPoll = nil
++		self._ff7fsCostaBgmCooldown = nil
++		self._ff7fsCostaBgmLastEvent = nil
++		self._ff7fsCostaBgmYielded = nil
++		self._ff7fsCostaBgmResumeTries = nil
++		self._ff7fsCostaBots = nil
++		self._ff7fsCostaGameplayInit = nil
++		self._ff7fsCostaVictory = nil
++		if wasInit then
++			local ctx = UEDataStore.getWorldContext()
++			local cur = isValid( ctx ) and ( StSoundLibrary.GetPlayingBgmEvent( ctx ) or "" ) or ""
++			if cur == "BGM_06_Start" or cur == "BGM_06_Start_Initial" then
++				pcall( function() SoundManager.getInstance():sendEvent( "BGM_06_End" ) end )
++				pcall( function() SoundManager.getInstance():resetAllBgmSuspension() end )
++				ff7fsLog( "[Costa] Official album BGM stopped (" .. tostring( cur ) .. ")" )
++			end
++		end
++	end
++
++	-- [FF7FS local preservation] Downward WorldStatic trace to snap Costa bots & loot to solid floor.
++	function MyClass:ff7fsCostaGroundZ( wx, wy, approxZ )
++		local objTypes = StBattleLibrary.GetEmptyTraceSignalObjectTypes()
++		objTypes:Add( StBattleLibrary.ConvertToObjectType( ECollisionChannel.ECC_WorldStatic ) )
++		local isHit, hit = CommonUtility.useLineTraceSingle( FVector( wx, wy, approxZ + 600 ),
++			FVector( wx, wy, approxZ - 600 ), objTypes, StBattleLibrary.GetEmptyTraceSignalIgnoreActors(), true )
++		if isHit == true and hit ~= nil and hit.ImpactPoint ~= nil then
++			return hit.ImpactPoint.Z, true
++		end
++		return approxZ, false
++	end
++
++	-- [FF7FS local preservation] Hand each Costa bot its official Phase-1 loadout once the bot has appeared.
++	-- PossessItem (0x79f5ef0 / 0x64362d4), PossessAmmo (0x79f5c98 / 0x6435f68), SupplyGunAmmo (0x7a4bd58 / 0x64a14ec).
++	-- Appeared = AActor bHidden clear (HideCharacter/ShowCharacter of the bot toggle it, 0x5fef0d0 / 0x5fef284);
++	-- after 10 s the bot is armed anyway. One second after arming, if the bot is visible but its active gun is still
++	-- hidden, the gun is unhidden: the same SetActorHiddenInGame(false) that the bot's own ShowCharacter applies to its
++	-- active attached weapons (0x5fef374..0x5fef38c), which a gun attached after that call never gets.
++	function MyClass:ff7fsCostaArmBots( bots )
++		local now = self._ff7fsCostaGameplayClock or 0
++		for _, b in ipairs( bots ) do
++			local bot = b.actor
++			if b.loadout ~= nil and isValid( bot ) and not bot:IsDead() then
++				local hidden = nil
++				pcall( function() hidden = ( bot.bHidden == true ) end )
++				if not b.armed then
++					local age = now - ( b.spawnedAt or now )
++					if ( hidden == false and age >= 1.0 ) or age >= 10.0 then
++						b.armed = true
++						b.armedAt = now
++						local loadout = b.loadout
++						local okGun, okAmmo, okFill = false, false, false
++						pcall( function() okGun = ( bot:PossessItem( loadout.gun, 1, false ) == true ) end )
++						pcall( function() bot:PossessItem( loadout.ammo, 90, false ) end )
++						pcall( function() okAmmo = ( bot:PossessAmmo( EEquipmentType.PrimaryWeapon ) == true ) end )
++						pcall( function() okFill = ( bot:SupplyGunAmmo( EEquipmentType.PrimaryWeapon ) == true ) end )
++						pcall( function() bot:PossessItem( loadout.materia, 1, false ) end )
++						pcall( function() bot:PossessItem( 61101000, 2, false ) end )
++						local hasWep, ammoInGun, canGun, canMelee = "?", "?", "?", "?"
++						pcall( function() hasWep = tostring( bot:HasWeapon( EEquipmentType.PrimaryWeapon ) ) end )
++						pcall( function() ammoInGun = tostring( bot:GetActiveGunAmmoCountInGun() ) end )
++						pcall( function() canGun = tostring( bot:CanGunAttack() ) end )
++						pcall( function() canMelee = tostring( bot:CanMeleeAttack() ) end )
++						ff7fsLog( string.format( "[CostaBots] %s armed after %.1fs hidden=%s gun=%d(%s) ammo=%s(p=%s,f=%s) hasWep=%s canGun=%s canMelee=%s",
++							tostring( b.label ), age, tostring( hidden ), loadout.gun, tostring( okGun ), ammoInGun, tostring( okAmmo ),
++							tostring( okFill ), hasWep, canGun, canMelee ) )
++					end
++				elseif not b.gunChecked and hidden == false and now - ( b.armedAt or now ) >= 1.0 then
++					local gun = nil
++					pcall( function() gun = bot:GetActiveGun() end )
++					if isValid( gun ) then
++						b.gunChecked = true
++						local gunHidden = nil
++						pcall( function() gunHidden = ( gun.bHidden == true ) end )
++						if gunHidden == true then
++							pcall( function() gun:SetActorHiddenInGame( false ) end )
++						end
++						ff7fsLog( string.format( "[CostaBots] %s gun check: gunHidden=%s%s", tostring( b.label ),
++							tostring( gunHidden ), gunHidden == true and " -> revealed" or "" ) )
++					elseif now - ( b.armedAt or now ) >= 6.0 then
++						b.gunChecked = true
++						ff7fsLog( "[CostaBots] " .. tostring( b.label ) .. " gun check: no active gun" )
++					end
++				end
++			end
++		end
++	end
++
++	-- [FF7FS local preservation] Returns true when a Costa-relative position (cm) is in the sea
++	-- (surface -979 cm, WaterAreaSea top -949 cm -> guard below -940 cm) or inside the swimming pool
++	-- (WaterPool XY [-1101..+538, -21470..-19830], surface -449 cm, padded by ~1 m).
++	function MyClass:ff7fsIsCostaWater( rx, ry, rz )
++		if rz == nil then return false end
++		if rz <= -940 then return true end
++		if rx ~= nil and ry ~= nil then
++			if rx >= -1200 and rx <= 640 and ry >= -21570 and ry <= -19730 and rz <= -410 and rz >= -760 then
++				return true
++			end
++		end
++		return false
++	end
++
++	-- [FF7FS local preservation] Keep Costa bots out of the sea and swimming pool even if physics/knockback
++	-- pushes them off a pier, ship or beach edge (NavMesh water areas are already excluded via NavModifierVolume).
++	function MyClass:ff7fsCostaKeepBotsDry( bots )
++		local base = self._ff7fsCostaBase
++		if base == nil then return end
++		local now = self._ff7fsCostaGameplayClock or 0
++		for _, b in ipairs( bots ) do
++			local bot = b.actor
++			if isValid( bot ) and not bot:IsDead() then
++				local loc = nil
++				pcall( function() loc = bot:K2_GetActorLocation() end )
++				if loc ~= nil and loc.X ~= nil then
++					local rx, ry, feet = loc.X - base.X, loc.Y - base.Y, loc.Z - 92 - base.Z
++					if self:ff7fsIsCostaWater( rx, ry, feet ) then
++						if now - ( b.lastWaterRescue or -10 ) >= 1.5 then
++							b.lastWaterRescue = now
++							local back = b.lastDryPos or b.spawnPos or FVector( base.X, base.Y, base.Z + 120 )
++							pcall( function()
++								bot:K2_SetActorLocation( FVector( back.X, back.Y, back.Z + 25 ), false, FHitResult(), true )
++							end )
++							pcall( function()
++								local mv = bot:GetMovementComponent()
++								if isValid( mv ) then mv:StopMovementImmediately() end
++							end )
++							pcall( function()
++								local ctrl = bot:GetController()
++								if isValid( ctrl ) then ctrl:StopMovement() end
++							end )
++							ff7fsLog( string.format( "[CostaBots] Water guard returned %s from (%.0f,%.0f,%.0f) to (%.0f,%.0f,%.0f)",
++								tostring( b.label ), rx, ry, feet, back.X - base.X, back.Y - base.Y, back.Z - base.Z ) )
++						end
++					elseif feet > -920 and not ( rx >= -1300 and rx <= 740 and ry >= -21670 and ry <= -19630 and feet <= -380 and feet >= -760 ) then
++						local walking = true
++						pcall( function()
++							local mv = bot:GetMovementComponent()
++							if isValid( mv ) and mv.MovementMode ~= EMovementMode.MOVE_Walking then
++								walking = false
++							end
++						end )
++						if walking then
++							b.lastDryPos = FVector( loc.X, loc.Y, loc.Z )
++						end
++					end
++				end
++			end
++		end
++	end
++
++	-- [FF7FS local preservation] Costa del Sol Training skirmish:
++	-- 1) Registers dynamic NavigationInvokers (same engine Recast path used in Midgar S4, over
++	--    pakchunk9814_CostaGameplay's NavMeshBoundsVolume).
++	-- 2) Spawns distributed official weapons, matching ammo, potions, materia & accessories via
++	--    StBattleLibrary.GetItemManager():CreateItemDataFromItemId + SpawnPickupItemActor.
++	-- 3) Spawns 12 widely separated official AI bots via StBattleLibrary.GetPersonCharacterManager():DebugBotSpawn.
++	-- 4) Tracks alive enemies and ends Training with the official Winner banner once all are defeated.
++	-- All UFUNCTIONs verified in libUE4.so 1.0.28 (DebugBotSpawn 0x7bcf498, CreateItemDataFromItemId 0x7a55a50,
++	-- CreateItemData 0x7a55638, SpawnPickupItemActor 0x7a56498, IsDead/GetHealth/GetTeamId 0x7a2b288..0x7a2b448).
++	function MyClass:ff7fsUpdateCostaGameplay( dt )
++		local ctx = UEDataStore.getWorldContext()
++		if not isValid( ctx ) then return end
++		local base = self._ff7fsCostaBase
++		if base == nil then return end
++
++		if self._ff7fsCostaVictory then
++			self._ff7fsCostaVictoryTimer = ( self._ff7fsCostaVictoryTimer or 5.5 ) - dt
++			if self._ff7fsCostaVictoryTimer <= 0 and not self._ff7fsCostaLeftAfterVictory then
++				self._ff7fsCostaLeftAfterVictory = true
++				ff7fsLog( "[CostaGameplay] Leaving Training after Victory" )
++				pcall( function() CameraUtility.stopCameraFade( EStCameraColorPriority.GameOver ) end )
++				pcall( function()
++					InputActionManager.getInstance():sendActionEvent( Define.InputActionType.LEAVE_BATTLE, EInputEvent.IE_Pressed )
++				end )
++			end
++			return
++		end
++
++		self._ff7fsCostaGameplayClock = ( self._ff7fsCostaGameplayClock or 0 ) + dt
++		if self._ff7fsCostaGameplayClock < 1.0 then return end
++
++		if not self._ff7fsCostaGameplayInit then
++			self._ff7fsCostaGameplayInit = true
++			local okData, data = pcall( require, "System/CostaGameplayData" )
++			if not okData or type( data ) ~= "table" then
++				self._ff7fsCostaGameplayOff = true
++				ff7fsLog( "[CostaGameplay] Failed to load System/CostaGameplayData: " .. tostring( data ) )
++				return
++			end
++			self._ff7fsCostaData = data
++			self._ff7fsCostaLootIndex = 1
++			self._ff7fsCostaLootSpawned = 0
++			self._ff7fsCostaLootSpots = 0
++			self._ff7fsCostaBotIndex = 1
++			self._ff7fsCostaBots = {}
++			self._ff7fsCostaNavClock = 0
++			self._ff7fsCostaAliveClock = 0
++			self._ff7fsCostaAuditClock = 0
++			self._ff7fsCostaLastAlive = nil
++			pcall( function()
++				local navSys = import( "NavigationSystemV1" ).GetNavigationSystem( ctx )
++				if navSys ~= nil then
++					-- Notify NavigationSystemV1 of every NavMeshBoundsVolume (including streamed CostaNavMeshBounds)
++					local vols = GameplayStatics.GetAllActorsOfClass( ctx, import( "NavMeshBoundsVolume" ), nil )
++					local nVols = vols and vols:Num() or 0
++					for i = 0, nVols - 1 do
++						local v = vols:Get( i )
++						if isValid( v ) then
++							pcall( function() navSys:OnNavigationBoundsUpdated( v ) end )
++						end
++					end
++					ff7fsLog( "[CostaGameplay] Notified NavigationSystemV1 of " .. tostring( nVols ) .. " NavMeshBoundsVolume(s)" )
++					local player = UEDataStore.getPlayerState():GetCurrentCharacter()
++					if isValid( player ) then
++						navSys:RegisterNavigationInvoker( player, self.FF7FS_NAV_INVOKER_RADIUS, self.FF7FS_NAV_INVOKER_REMOVAL )
++					end
++				end
++			end )
++			ff7fsLog( string.format( "[CostaGameplay] Initialized (%d bot zones, %d loot spots)",
++				#( data.BOT_SPAWNS or {} ), #( data.LOOT_SPAWNS or {} ) ) )
++			return
++		end
++
++		local data = self._ff7fsCostaData
++
++		-- Step A: spawn distributed official weapons, ammo & items in small batches (4 spots/frame)
++		if self._ff7fsCostaLootIndex <= #( data.LOOT_SPAWNS or {} ) then
++			local itemMgr = StBattleLibrary.GetItemManager( ctx )
++			local itemDataCtor = import( "StBattleItemData" )
++			if not isValid( itemMgr ) or itemDataCtor == nil then
++				ff7fsLog( "[CostaGameplay] ItemManager or StBattleItemData unavailable; skipping loot" )
++				self._ff7fsCostaLootIndex = #( data.LOOT_SPAWNS or {} ) + 1
++			else
++				local batchEnd = math.min( self._ff7fsCostaLootIndex + 3, #data.LOOT_SPAWNS )
++				for idx = self._ff7fsCostaLootIndex, batchEnd do
++					local spot = data.LOOT_SPAWNS[ idx ]
++					local wx, wy = base.X + spot.x, base.Y + spot.y
++					local floorZ = self:ff7fsCostaGroundZ( wx, wy, base.Z + spot.z )
++					local nItems = #spot.items
++					local spawnedHere = 0
++					for j = 1, nItems do
++						local entry = spot.items[ j ]
++						local itemId, count = entry[ 1 ], entry[ 2 ] or 1
++						local angle = ( j - 1 ) * ( 2 * math.pi / math.max( 1, nItems ) )
++						local radius = ( nItems > 1 ) and 55 or 0
++						local ix = wx + math.cos( angle ) * radius
++						local iy = wy + math.sin( angle ) * radius
++						local okItem, errItem = pcall( function()
++							local okMake, itemData
++							if count > 1 then
++								okMake, itemData = itemMgr:CreateItemData( ctx, itemDataCtor(), itemId, count, false )
++							else
++								okMake, itemData = itemMgr:CreateItemDataFromItemId( ctx, itemDataCtor(), itemId )
++							end
++							if okMake and itemData ~= nil then
++								local tf = KismetMathLibrary.MakeTransform( FVector( ix, iy, floorZ + 22 ), FRotator( 0, ( idx * 47 + j * 90 ) % 360, 0 ), FVector( 1, 1, 1 ) )
++								local actor = itemMgr:SpawnPickupItemActor( ctx, itemData, tf, 0.0, ESpawnActorCollisionHandlingMethod.AdjustIfPossibleButAlwaysSpawn, nil )
++								if isValid( actor ) then spawnedHere = spawnedHere + 1 end
++							end
++						end )
++						if not okItem and not self._ff7fsCostaLootErrLogged then
++							self._ff7fsCostaLootErrLogged = true
++							ff7fsLog( "[CostaGameplay] Loot spawn error (itemId=" .. tostring( itemId ) .. "): " .. tostring( errItem ) )
++						end
++					end
++					if spawnedHere > 0 then
++						self._ff7fsCostaLootSpots = self._ff7fsCostaLootSpots + 1
++						self._ff7fsCostaLootSpawned = self._ff7fsCostaLootSpawned + spawnedHere
++					end
++				end
++				self._ff7fsCostaLootIndex = batchEnd + 1
++				if self._ff7fsCostaLootIndex > #data.LOOT_SPAWNS then
++					ff7fsLog( string.format( "[CostaGameplay] Loot complete: %d pickup actors across %d/%d spots",
++						self._ff7fsCostaLootSpawned, self._ff7fsCostaLootSpots, #data.LOOT_SPAWNS ) )
++				end
++			end
++			return
++		end
++
++		-- Step B: spawn the 12 widely separated NPCs (1 per frame to avoid hitches)
++		-- Official Phase-1 bot loadouts from BotSupplyItemLotMaster + GunItemMaster (1.0.28):
++		-- DebugBotSpawn does not run BR's BotBalancer supply loop, and BT_AvatarBot_Main gates
++		-- BT_AvatarBot_Battle behind BTD_AvatarBot_HasWeapon(PrimaryWeapon) + PlayerBattleState==Battle.
++		if self._ff7fsCostaBotIndex <= #( data.BOT_SPAWNS or {} ) then
++			local charMgr = StBattleLibrary.GetPersonCharacterManager( ctx )
++			if not isValid( charMgr ) then
++				ff7fsLog( "[CostaGameplay] PersonCharacterManager unavailable; skipping bots" )
++				self._ff7fsCostaBotIndex = #( data.BOT_SPAWNS or {} ) + 1
++				return
++			end
++			if self._ff7fsCostaBotIndex == 1 then
++				pcall( function() charMgr:DebugBotSetSkinValiationOptions( 7 ) end )
++			end
++			local BOT_LOADOUTS = {
++				{ gun = 21103000, ammo = 31001000, materia = 51100000 }, -- AR Light + Fire
++				{ gun = 22101000, ammo = 31002000, materia = 51100002 }, -- AR Heavy + Thunder
++				{ gun = 23103000, ammo = 31001000, materia = 51100007 }, -- SMG Light + Aero
++				{ gun = 23102000, ammo = 31001000, materia = 51100001 }, -- SMG Light + Cure
++				{ gun = 26101000, ammo = 31001000, materia = 51100000 }, -- Handgun Light + Fire
++				{ gun = 21201000, ammo = 31002000, materia = 51100002 }, -- AR Heavy R2 + Thunder
++			}
++			local spot = data.BOT_SPAWNS[ self._ff7fsCostaBotIndex ]
++			local loadout = BOT_LOADOUTS[ ( ( self._ff7fsCostaBotIndex - 1 ) % #BOT_LOADOUTS ) + 1 ]
++			local wx, wy = base.X + spot.x, base.Y + spot.y
++			local floorZ, hitFloor = self:ff7fsCostaGroundZ( wx, wy, base.Z + spot.z )
++			if self:ff7fsIsCostaWater( spot.x, spot.y, floorZ - base.Z ) then
++				if not self:ff7fsIsCostaWater( spot.x, spot.y, spot.z ) then
++					floorZ = base.Z + spot.z
++				else
++					wx, wy, floorZ = base.X, base.Y, base.Z
++				end
++				ff7fsLog( string.format( "[CostaBots] Adjusted wet spawn for %s to dry (%.0f,%.0f,%.0f)",
++					tostring( spot.label ), wx - base.X, wy - base.Y, floorZ - base.Z ) )
++			end
++			local spawnPos = FVector( wx, wy, floorZ + 105 )
++			local tf = KismetMathLibrary.MakeTransform( spawnPos, FRotator( 0, spot.yaw or 0, 0 ), FVector( 1, 1, 1 ) )
++			local okBot, errBot = pcall( function()
++				local arr = charMgr:DebugBotSpawn( charMgr.BotControllerClass, charMgr.BotCharacterClass, spot.bangle or 1, 1, tf )
++				local n = ( arr ~= nil and arr.Num ~= nil ) and arr:Num() or 0
++				if n > 0 then
++					local bot = arr:Get( 0 )
++					if isValid( bot ) then
++						table.insert( self._ff7fsCostaBots, { actor = bot, label = spot.label, spawnPos = spawnPos, lastDryPos = spawnPos } )
++						-- Ensure Battle state (verified SetPlayerBattleState 0x7a70f80 / 0x64da460)
++						local pstateBefore, pstateAfter = "?", "?"
++						pcall( function()
++							local ps = bot.PlayerState
++							if isValid( ps ) then
++								pstateBefore = tostring( ps:GetPlayerBattleState() )
++								if ps:GetPlayerBattleState() ~= EStPlayerBattleState.Battle then
++									ps:SetPlayerBattleState( EStPlayerBattleState.Battle )
++								end
++								pstateAfter = tostring( ps:GetPlayerBattleState() )
++							end
++						end )
++						-- Weapons are handed over later by ff7fsCostaArmBots, once the bot has appeared. A bot spawned by
++						-- DebugBotSpawn starts hidden (HideCharacter hides the pawn and its attached actors), and
++						-- AStWeapon::SetActive(true) (0x6171308) only unhides the weapon when the owner's
++						-- IsHiddenCharacter (vtable +0xa28, bot+0x748) is false. Arming in this frame left the gun hidden.
++						self._ff7fsCostaBots[ #self._ff7fsCostaBots ].loadout = loadout
++						self._ff7fsCostaBots[ #self._ff7fsCostaBots ].spawnedAt = self._ff7fsCostaGameplayClock or 0
++						pcall( function()
++							local navSys = import( "NavigationSystemV1" ).GetNavigationSystem( ctx )
++							if navSys ~= nil then
++								navSys:RegisterNavigationInvoker( bot, self.FF7FS_NAV_INVOKER_RADIUS, self.FF7FS_NAV_INVOKER_REMOVAL )
++							end
++						end )
++						local team, hp, hidden, inSafe = "?", "?", "?", "?"
++						pcall( function() team = tostring( bot:GetTeamId() ) end )
++						pcall( function() hp = string.format( "%.0f", bot:GetHealth() ) end )
++						pcall( function() hidden = tostring( bot.bHidden ) end )
++						pcall( function()
++							local sz, szErr = StBattleLibrary.InCurrentSafeZone( ctx, bot:K2_GetActorLocation(), 0.0 )
++							inSafe = tostring( sz ) .. "/" .. tostring( szErr )
++						end )
++						ff7fsLog( string.format( "[CostaBots] #%d %s spawned at (%.0f,%.0f,%.0f) floorHit=%s team=%s hp=%s bangle=%d pstate=%s->%s hidden=%s safe=%s",
++							#self._ff7fsCostaBots, spot.label, spot.x, spot.y, floorZ - base.Z, tostring( hitFloor ), team, hp, spot.bangle or 1,
++							pstateBefore, pstateAfter, hidden, inSafe ) )
++					end
++				else
++					ff7fsLog( "[CostaBots] DebugBotSpawn returned empty for " .. tostring( spot.label ) )
++				end
++			end )
++			if not okBot then
++				ff7fsLog( "[CostaBots] Spawn error (" .. tostring( spot.label ) .. "): " .. tostring( errBot ) )
++			end
++			self._ff7fsCostaBotIndex = self._ff7fsCostaBotIndex + 1
++			if self._ff7fsCostaBotIndex > #data.BOT_SPAWNS then
++				local total = #self._ff7fsCostaBots
++				self._ff7fsCostaLastAlive = total
++				ff7fsLog( string.format( "[CostaBots] Spawn phase finished: %d/%d bots active", total, #data.BOT_SPAWNS ) )
++				if total > 0 then
++					pcall( function()
++						EffectUtility.showSimpleMessage( string.format( "Costa del Sol: %d inimigos no mapa!", total ) )
++					end )
++				end
++			end
++			return
++		end
++
++		-- Step C: keep dynamic NavMesh invokers registered around player & alive bots every 5s
++		self._ff7fsCostaNavClock = ( self._ff7fsCostaNavClock or 0 ) + dt
++		if self._ff7fsCostaNavClock >= 5.0 then
++			self._ff7fsCostaNavClock = 0
++			pcall( function()
++				local navSys = import( "NavigationSystemV1" ).GetNavigationSystem( ctx )
++				if navSys == nil then return end
++				local player = UEDataStore.getPlayerState():GetCurrentCharacter()
++				if isValid( player ) then
++					navSys:RegisterNavigationInvoker( player, self.FF7FS_NAV_INVOKER_RADIUS, self.FF7FS_NAV_INVOKER_REMOVAL )
++				end
++				for _, b in ipairs( self._ff7fsCostaBots or {} ) do
++					if isValid( b.actor ) and not b.actor:IsDead() then
++						navSys:RegisterNavigationInvoker( b.actor, self.FF7FS_NAV_INVOKER_RADIUS, self.FF7FS_NAV_INVOKER_REMOVAL )
++					end
++				end
++			end )
++		end
++
++		-- Step D: track alive count and end Training when all bots are defeated
++		self._ff7fsCostaAliveClock = ( self._ff7fsCostaAliveClock or 0 ) + dt
++		if self._ff7fsCostaAliveClock < 0.5 then return end
++		self._ff7fsCostaAliveClock = 0
++
++		local bots = self._ff7fsCostaBots or {}
++		local total = #bots
++		if total == 0 then return end
++
++		local okArm, errArm = pcall( self.ff7fsCostaArmBots, self, bots )
++		if not okArm and not self._ff7fsCostaArmErrLogged then
++			self._ff7fsCostaArmErrLogged = true
++			ff7fsLog( "[CostaBots] Arm error: " .. tostring( errArm ) )
++		end
++
++		local okDry, errDry = pcall( self.ff7fsCostaKeepBotsDry, self, bots )
++		if not okDry and not self._ff7fsCostaDryErrLogged then
++			self._ff7fsCostaDryErrLogged = true
++			ff7fsLog( "[CostaBots] Water guard failed: " .. tostring( errDry ) )
++		end
++
++		local alive = 0
++		for _, b in ipairs( bots ) do
++			local isAlive = false
++			if isValid( b.actor ) then
++				local okA, resA = pcall( function()
++					if b.actor:IsDead() then return false end
++					local hp = b.actor:GetHealth()
++					return hp == nil or hp > 0
++				end )
++				isAlive = okA and ( resA == true )
++			end
++			if isAlive then alive = alive + 1 end
++		end
++
++		if self._ff7fsCostaLastAlive ~= alive then
++			self._ff7fsCostaLastAlive = alive
++			ff7fsLog( string.format( "[CostaBots] Remaining enemies: %d / %d", alive, total ) )
++			if alive > 0 then
++				pcall( function()
++					EffectUtility.showSimpleMessage( string.format( "Inimigos restantes: %d / %d", alive, total ) )
++				end )
++			else
++				self._ff7fsCostaVictory = true
++				self._ff7fsCostaVictoryTimer = 5.5
++				ff7fsLog( "[CostaBots] All enemies defeated -> Victory! Leaving Training in 5.5s" )
++				pcall( function() EffectUtility.showWinnerMessage() end )
++				pcall( function() SoundManager.getInstance():sendEvent( "BGM_Win" ) end )
++				pcall( function()
++					EffectUtility.showSimpleMessage( "Todos os inimigos derrotados! Encerrando treino..." )
++				end )
++				return
++			end
++		end
++
++		-- Periodic diagnostic report (every 15 s): NavMesh projection + bot distance/combat state
++		self._ff7fsCostaAuditClock = ( self._ff7fsCostaAuditClock or 0 ) + 0.5
++		if self._ff7fsCostaAuditClock >= 15.0 then
++			self._ff7fsCostaAuditClock = 0
++			pcall( function()
++				local player = UEDataStore.getPlayerState():GetCurrentCharacter()
++				local origin = isValid( player ) and player:K2_GetActorLocation() or nil
++				local navData = GameplayStatics.GetActorOfClass( ctx, import( "StRecastNavMeshBot" ) )
++				local onNav = "n/a"
++				if origin ~= nil and isValid( navData ) then
++					local okN, hitN = pcall( import( "NavigationSystemV1" ).K2_ProjectPointToNavigation,
++						ctx, origin, FVector(), navData, nil, FVector( 150, 150, 300 ) )
++					onNav = okN and tostring( hitN ) or ( "err:" .. tostring( hitN ) )
++				end
++				local nearest, nearestBot, botsOnNav = nil, nil, 0
++				for _, b in ipairs( bots ) do
++					if isValid( b.actor ) and not b.actor:IsDead() then
++						local loc = b.actor:K2_GetActorLocation()
++						if origin ~= nil then
++							local d = math.sqrt( ( loc.X - origin.X ) ^ 2 + ( loc.Y - origin.Y ) ^ 2 + ( loc.Z - origin.Z ) ^ 2 ) / 100
++							if nearest == nil or d < nearest then
++								nearest = d
++								nearestBot = b
++							end
++						end
++						if isValid( navData ) then
++							local okBN, hitBN = pcall( import( "NavigationSystemV1" ).K2_ProjectPointToNavigation,
++								ctx, loc, FVector(), navData, nil, FVector( 150, 150, 300 ) )
++							if okBN and hitBN == true then botsOnNav = botsOnNav + 1 end
++						end
++					end
++				end
++				ff7fsLog( string.format( "[CostaGameplay] alive=%d/%d nearest_m=%s navmesh=%s player_on_nav=%s bots_on_nav=%d",
++					alive, total, nearest and string.format( "%.1f", nearest ) or "none",
++					tostring( isValid( navData ) ), onNav, botsOnNav ) )
++				if nearestBot ~= nil and isValid( nearestBot.actor ) then
++					local function safeStr( fn )
++						local ok, v = pcall( fn )
++						return ok and tostring( v ) or "err"
++					end
++					local pawn = nearestBot.actor
++					local ctrl = pawn.Controller
++					local equip = safeStr( function() return pawn:GetEquipmentType() end )
++					local hasWep = safeStr( function() return pawn:HasWeapon( EEquipmentType.PrimaryWeapon ) end )
++					local ammo = safeStr( function() return pawn:GetActiveGunAmmoCountInGun() end )
++					local invAmmo = safeStr( function() return pawn:GetActiveGunAmmoCountInInventory() end )
++					local canGun = safeStr( function() return pawn:CanGunAttack() end )
++					local canMelee = safeStr( function() return pawn:CanMeleeAttack() end )
++					local pstate = safeStr( function() return pawn.PlayerState:GetPlayerBattleState() end )
++					local tgt = safeStr( function() return isValid( ctrl ) and ctrl:GetAttackTargetCharacter() ~= nil end )
++					local bbTgt = safeStr( function() return isValid( ctrl ) and ctrl.Blackboard ~= nil and ctrl.Blackboard:GetValueAsObject( "AttackTargetCharacter" ) ~= nil end )
++					local brain = safeStr( function() return isValid( ctrl ) and ctrl.BrainComponent ~= nil end )
++					-- AStAvatarCharacter UFUNCTIONs read by StAvatarBotCharacter_BP ReceiveCanGunAttack/ReceiveCanMeleeAttack
++					local hidden = safeStr( function() return pawn.bHidden end )
++					local gunHidden = safeStr( function() local g = pawn:GetActiveGun() return isValid( g ) and g.bHidden or "none" end )
++					local aps = safeStr( function() return pawn:GetActionProgressState() end )
++					local eqGun = safeStr( function() return pawn:IsEquippedGun() end )
++					local rejected = safeStr( function() return pawn:IsGunShotRejected() end )
++					local ride = safeStr( function() return pawn:GetRideMode() end )
++					ff7fsLog( string.format( "[CostaBotAI] %s dist=%.1fm pstate=%s hasWep=%s equip=%s ammo=%s/%s canGun=%s canMelee=%s tgt=%s bbTgt=%s brain=%s hidden=%s gunHidden=%s aps=%s eqGun=%s rejected=%s ride=%s",
++						tostring( nearestBot.label ), nearest or -1, pstate, hasWep, equip, ammo, invAmmo, canGun, canMelee, tgt, bbTgt, brain,
++						hidden, gunHidden, aps, eqGun, rejected, ride ) )
++				end
++			end )
++		end
++	end
++
++	-- [FF7FS local preservation] Reveal Costa collision actors (Hull_/Ground_/Patch_/Bounds) with
++	-- GLES 3.2 full-precision thin 2 m color-coded 3D wireframe grid materials (Red=Bounds, Yellow=Hull,
++	-- Cyan=Patch/Ground) when settings.ini [Gameplay] show_collision = on. For Patch_/Ground_/Hull_,
++	-- spawns visual-only NoCollision StaticMeshActors offset slightly in +Z so physical collision is
++	-- never moved, floor Z-fighting is eliminated, and collision sitting 1-6 cm under sand/cobbles is visible.
++	-- Verified in libUE4.so 1.0.28: SetActorHiddenInGame (0x75c3058), GetNumMaterials (0x77273c8),
++	-- SetMaterial (0x7727738), BeginDeferredActorSpawnFromClass (0x764dd60), FinishSpawningActor (0x764fdc0),
++	-- SetMobility (0x7745f28), SetStaticMesh (0x7779d00), SetCollisionProfileName (0x772b310).
++	function MyClass:ff7fsApplyCostaCollisionOverlay()
++		local show = false
++		pcall( function()
++			local us = Global.UserSettings or require( "System/UserSettings" )
++			if us and us.get then show = ( us.get( "gameplay", "show_collision", false ) == true ) end
++		end )
++		if not show then return end
++		local ctx = UEDataStore.getWorldContext()
++		if not isValid( ctx ) then return end
++		local matBounds = slua.loadObject( "/Game/ScenarioMods/CostaGameplay/M_WireBounds.M_WireBounds" )
++		local matHull = slua.loadObject( "/Game/ScenarioMods/CostaGameplay/M_WireHull.M_WireHull" )
++		local matPatch = slua.loadObject( "/Game/ScenarioMods/CostaGameplay/M_WirePatch.M_WirePatch" )
++		if not isValid( matBounds ) or not isValid( matHull ) or not isValid( matPatch ) then
++			ff7fsLog( "[Costa] show_collision=on but M_Wire* assets not found" )
++			return
++		end
++		local smaClass = import( "StaticMeshActor" )
++		local mobilityMovable = 2
++		pcall( function()
++			local em = import( "EComponentMobility" )
++			if em and em.Movable ~= nil then mobilityMovable = em.Movable end
++		end )
++		local actors = GameplayStatics.GetAllActorsOfClass( ctx, smaClass, nil )
++		local total = actors and actors:Num() or 0
++		local nHull, nGround, nPatch, nBounds, nCloned = 0, 0, 0, 0, 0
++		for i = 0, total - 1 do
++			local actor = actors:Get( i )
++			if isValid( actor ) then
++				local path = KismetSystemLibrary.GetPathName( actor )
++				local name = string.match( path, "Costa.*:PersistentLevel%.([^%.]+)" )
++				if name ~= nil then
++					local isHull = string.sub( name, 1, 5 ) == "Hull_"
++					local isGround = string.sub( name, 1, 7 ) == "Ground_"
++					local isPatch = string.sub( name, 1, 6 ) == "Patch_"
++					local isBounds = ( name == "Bounds" or string.sub( name, 1, 6 ) == "Bounds" )
++					if isHull or isGround or isPatch or isBounds then
++						local wireMat = isBounds and matBounds or ( isHull and matHull or matPatch )
++						local comp = actor.StaticMeshComponent
++						local zLift = ( isPatch or isGround ) and 6.0 or ( isHull and 3.0 or 0.0 )
++						local cloned = false
++						if zLift > 0.0 and isValid( comp ) then
++							local okClone = pcall( function()
++								local mesh = comp.StaticMesh
++								if not isValid( mesh ) then return end
++								local loc = actor:K2_GetActorLocation()
++								local rot = actor:K2_GetActorRotation()
++								local scl = actor:GetActorScale3D()
++								local tf = KismetMathLibrary.MakeTransform( FVector( loc.X, loc.Y, loc.Z + zLift ), rot, scl )
++								local vis = GameplayStatics.BeginDeferredActorSpawnFromClass( ctx, smaClass, tf, ESpawnActorCollisionHandlingMethod.AlwaysSpawn, nil )
++								if not isValid( vis ) then return end
++								local vc = vis.StaticMeshComponent
++								if not isValid( vc ) then return end
++								vc:SetMobility( mobilityMovable )
++								vc:SetCollisionProfileName( "NoCollision" )
++								vc:SetStaticMesh( mesh )
++								local nMats = math.max( 1, vc:GetNumMaterials() or 1 )
++								for slot = 0, nMats - 1 do
++									vc:SetMaterial( slot, wireMat )
++								end
++								GameplayStatics.FinishSpawningActor( vis, tf )
++								vis:SetActorHiddenInGame( false )
++								cloned = true
++							end )
++							if okClone and cloned then
++								nCloned = nCloned + 1
++							end
++						end
++						if not cloned then
++							actor:SetActorHiddenInGame( false )
++							if isValid( comp ) then
++								local nMats = math.max( 1, comp:GetNumMaterials() or 1 )
++								for slot = 0, nMats - 1 do
++									comp:SetMaterial( slot, wireMat )
++								end
++							end
++						end
++						if isHull then nHull = nHull + 1
++						elseif isGround then nGround = nGround + 1
++						elseif isPatch then nPatch = nPatch + 1
++						else nBounds = nBounds + 1 end
++					end
++				end
++			end
++		end
++		ff7fsLog( string.format( "[Costa] Collision wireframe ON (Red=Bounds Yellow=Hull Cyan=Patch/Ground): revealed %d actors (Hull=%d Ground=%d Patch=%d Bounds=%d clonedZ=%d)",
++			nHull + nGround + nPatch + nBounds, nHull, nGround, nPatch, nBounds, nCloned ) )
++	end
++
++	-- [FF7FS local preservation] Switch Training's pale Midgar haze/sky to Costa del Sol's clear
++	-- tropical blue atmosphere (CostaSkyDome lives in pakchunk9814_CostaGameplay). Verified in
++	-- libUE4.so 1.0.28: SetFogInscatteringColor (0x7644ef8), SetFogDensity (0x7644e00),
++	-- SetFogMaxOpacity (0x7644f70), SetStartDistance (0x7645250), SetActorHiddenInGame (0x75c3058).
++	function MyClass:ff7fsApplyCostaAtmosphere()
++		local ctx = UEDataStore.getWorldContext()
++		if not isValid( ctx ) then return end
++		local fogAdjusted, skyHidden = 0, 0
++		pcall( function()
++			local fogs = GameplayStatics.GetAllActorsOfClass( ctx, import( "ExponentialHeightFog" ), nil )
++			local n = fogs and fogs:Num() or 0
++			for i = 0, n - 1 do
++				local a = fogs:Get( i )
++				local c = isValid( a ) and a.Component or nil
++				if isValid( c ) then
++					pcall( function() c:SetFogInscatteringColor( FLinearColor( 0.18, 0.48, 0.90, 1.0 ) ) end )
++					pcall( function() c:SetFogDensity( 0.00035 ) end )
++					pcall( function() c:SetFogMaxOpacity( 0.22 ) end )
++					pcall( function() c:SetStartDistance( 15000.0 ) end )
++					fogAdjusted = fogAdjusted + 1
++				end
++			end
++		end )
++		pcall( function()
++			local smas = GameplayStatics.GetAllActorsOfClass( ctx, import( "StaticMeshActor" ), nil )
++			local n = smas and smas:Num() or 0
++			for i = 0, n - 1 do
++				local a = smas:Get( i )
++				if isValid( a ) then
++					local path = KismetSystemLibrary.GetPathName( a )
++					if string.find( path, "Training_Environment", 1, true ) and string.find( path, "SM_Sky", 1, true ) then
++						a:SetActorHiddenInGame( true )
++						skyHidden = skyHidden + 1
++					end
++				end
++			end
++		end )
++		ff7fsLog( string.format( "[Costa] Blue sky atmosphere applied (fog=%d skyHidden=%d)", fogAdjusted, skyHidden ) )
++	end
++
++	function MyClass:ff7fsWaitCosta( dt )
++		self._ff7fsCostaWait = self._ff7fsCostaWait + dt
++		local base = self._ff7fsCostaBase
++		local level = self._ff7fsCostaLevel
++		local visible = isValid( level ) and level:IsLevelVisible() == true
++		local objTypes = StBattleLibrary.GetEmptyTraceSignalObjectTypes()
++		objTypes:Add( StBattleLibrary.ConvertToObjectType( ECollisionChannel.ECC_WorldStatic ) )
++		local isHit, hit = CommonUtility.useLineTraceSingle( FVector( base.X, base.Y, base.Z + 2000 ),
++			FVector( base.X, base.Y, base.Z - 500 ), objTypes, StBattleLibrary.GetEmptyTraceSignalIgnoreActors(), true )
++		local floorZ = ( isHit == true and hit ~= nil and hit.ImpactPoint ~= nil ) and hit.ImpactPoint.Z or nil
++		local ready = visible and floorZ ~= nil and math.abs( floorZ - base.Z ) < 100
++		if self._ff7fsCostaWait >= self._ff7fsCostaNextLog or ready then
++			self._ff7fsCostaNextLog = self._ff7fsCostaWait + 5
++			ff7fsLog( string.format( "[Costa] Wait %.1fs visible=%s floor=%s", self._ff7fsCostaWait, tostring( visible ),
++				floorZ and string.format( "%.0f", floorZ - base.Z ) or "none" ) )
++		end
++		if ready then
++			self._ff7fsCostaPending = false
++			local player = UEDataStore.getPlayerState():GetCurrentCharacter()
++			local moved = player:K2_SetActorLocation( FVector( base.X, base.Y, floorZ + 150 ), false, FHitResult(), true )
++			ff7fsLog( "[Costa] Sector ready, player relocation=" .. tostring( moved ) )
++			local okWalls, errWalls = pcall( self.ff7fsLogArenaWalls, self )
++			if not okWalls then ff7fsLog( "[Costa] Arena walls: " .. tostring( errWalls ) ) end
++			local okWire, errWire = pcall( self.ff7fsApplyCostaCollisionOverlay, self )
++			if not okWire then ff7fsLog( "[Costa] Collision wireframe error: " .. tostring( errWire ) ) end
++			local okSky, errSky = pcall( self.ff7fsApplyCostaAtmosphere, self )
++			if not okSky then ff7fsLog( "[Costa] Atmosphere error: " .. tostring( errSky ) ) end
++			self._ff7fsCostaCheckAt = self._ff7fsCostaWait + 3
++		elseif self._ff7fsCostaWait > 60 then
++			self._ff7fsCostaPending = false
++			ff7fsLog( "[Costa] Floor never became solid; staying in the arena" )
++		end
++	end
++
 +	-- [FF7FS local preservation] Audit native BR bots and supply navigation invokers.
 +	-- Counts and announcements are owned by the game; never synthesize either here.
  	function MyClass:tick( dt )
 -
 +		self._ff7fsBotClock = ( self._ff7fsBotClock or 0 ) + dt
++		if not self._ff7fsCostaChecked and self._ff7fsBotClock > 2 and self._battleDataStore and self._battleDataStore._battleMode then
++			local ok, err = pcall( self.ff7fsEnterCosta, self )
++			if not ok then
++				self._ff7fsCostaChecked = true
++				ff7fsLog( "[Costa] Entry: " .. tostring( err ) )
++			end
++		end
++		if self._ff7fsCostaBase and not self._ff7fsCostaPending then
++			if not self._ff7fsCostaUnstuckOff then
++				local okUnstuck, errUnstuck = pcall( self.ff7fsCostaUnstuck, self, dt )
++				if not okUnstuck then self._ff7fsCostaUnstuckOff = true ff7fsLog( "[Costa] Unstuck: " .. tostring( errUnstuck ) ) end
++			end
++			if not self._ff7fsCostaBlockOff then
++				local okBlock, errBlock = pcall( self.ff7fsCostaBlockLog, self, dt )
++				if not okBlock then self._ff7fsCostaBlockOff = true ff7fsLog( "[Costa] Blocked log: " .. tostring( errBlock ) ) end
++			end
++			if not self._ff7fsCostaMusicOff then
++				local okMusic, errMusic = pcall( self.ff7fsCostaMusic, self, dt )
++				if not okMusic then self._ff7fsCostaMusicOff = true ff7fsLog( "[Costa] BGM: " .. tostring( errMusic ) ) end
++			end
++			if not self._ff7fsCostaGameplayOff then
++				local okGame, errGame = pcall( self.ff7fsUpdateCostaGameplay, self, dt )
++				if not okGame then self._ff7fsCostaGameplayOff = true ff7fsLog( "[CostaGameplay] error: " .. tostring( errGame ) ) end
++			end
++			-- The fall guard never switches itself off: an error is only logged (at most five times).
++			local okGuard, errGuard = pcall( self.ff7fsCostaFallGuard, self, dt )
++			if not okGuard and ( self._ff7fsCostaGuardErrors or 0 ) < 5 then
++				self._ff7fsCostaGuardErrors = ( self._ff7fsCostaGuardErrors or 0 ) + 1
++				ff7fsLog( "[Costa] Fall guard: " .. tostring( errGuard ) )
++			end
++		end
++		if self._ff7fsCostaPending then
++			local ok, err = pcall( self.ff7fsWaitCosta, self, dt )
++			if not ok then
++				self._ff7fsCostaPending = false
++				ff7fsLog( "[Costa] Wait: " .. tostring( err ) )
++			end
++		elseif self._ff7fsCostaAudits and self._ff7fsCostaAudits > 0 then
++			self._ff7fsCostaWait = self._ff7fsCostaWait + dt
++			if self._ff7fsCostaWait >= self._ff7fsCostaNextAudit then
++				self._ff7fsCostaAudits = self._ff7fsCostaAudits - 1
++				self._ff7fsCostaNextAudit = self._ff7fsCostaWait + 1
++				local okAudit, errAudit = pcall( self.ff7fsAuditCostaMovement, self )
++				if not okAudit then self._ff7fsCostaAudits = 0 ff7fsLog( "[Costa] Move audit: " .. tostring( errAudit ) ) end
++			end
++		elseif self._ff7fsCostaCheckAt then
++			self._ff7fsCostaWait = self._ff7fsCostaWait + dt
++			if self._ff7fsCostaWait >= self._ff7fsCostaCheckAt then
++				self._ff7fsCostaCheckAt = nil
++				pcall( function()
++					local z = UEDataStore.getPlayerState():GetCurrentCharacter():K2_GetActorLocation().Z
++					ff7fsLog( string.format( "[Costa] Player height 3s after entry: %.0f cm above the entry floor", z - self._ff7fsCostaBase.Z ) )
++				end )
++				self._ff7fsCostaAudits = 120
++				self._ff7fsCostaNextAudit = self._ff7fsCostaWait + 1
++			end
++		end
 +		-- [FF7FS local preservation] Signal multiplayer server once ListenServer map is ticking cleanly
 +		if not self._ff7fsHostReadySent and self._ff7fsBotClock >= 2.0 then
 +			self._ff7fsHostReadySent = true
@@ -1478,7 +2527,7 @@
  	end
  
  	-----------------------------------------------------
-@@ -197,6 +1640,108 @@
+@@ -197,6 +2689,108 @@
  		end
  
  		self._scene._battlePlayerDataStore:setTeamRank( event.Value )
@@ -1587,7 +2636,7 @@
  	end
  
  	-----------------------------------------------------
-@@ -760,6 +2305,289 @@
+@@ -760,6 +3354,289 @@
  	end
  
  	-----------------------------------------------------
@@ -1877,7 +2926,7 @@
  	-- onAnnounceRoundStart
  	-----------------------------------------------------
  	function MyClass:onAnnounceRoundStart( event )
-@@ -770,6 +2598,8 @@
+@@ -770,6 +3647,8 @@
  		end
  
  		local round				= math.floor( event.Value )
@@ -1886,7 +2935,7 @@
  		local playerCount		= math.floor( event.Value2 )
  		local isLastBattle		= math.floor( event.Value3 ) > 0
  		local isForceProceeded	= math.floor( event.Value4 ) > 0
-@@ -1132,4 +2962,860 @@
+@@ -1132,4 +4011,860 @@
  		end
  	end
  

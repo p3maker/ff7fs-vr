@@ -4,6 +4,7 @@
   "expected_size": 131312232,
   "expected_sha256": "cce5997793004f5e474916d037f804286ccb7b65ffb0931536a4d72f9e36b02d",
   "patches": [
+    {"foff": "0x0602C3AC", "desc": "Enable native DebugBotSpawn for the optional Costa mode"},
     {"foff": "0x05F597DC", "desc": "GetAlwaysLoadSubLevelNames Loop1 (skip Streaming tiles on ListenServer)"},
     {"foff": "0x05F598E4", "desc": "GetAlwaysLoadSubLevelNames Loop2 (skip Streaming tiles on ListenServer)"},
     {"foff": "0x0636485C", "desc": "AStLevelScriptActor::BeginPlay enable LevelStreamingVolumes on ListenServer"},

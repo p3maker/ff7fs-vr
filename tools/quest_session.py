@@ -51,6 +51,7 @@ LOG_DIR = ROOT / "userdata" / "logs"
 HTTP_PORT, HTTPS_PORT, LAYA_PORT = 18080, 18443, 18099
 OVERRIDE_URL = "ff7fs/server_url_override.txt"  # read by quest_host/ff7fs_host.c
 RETIRED_PAKS = ("pakchunk9980_events-Android_ASTC_P.pak",)
+LARGE_PUSH_BYTES = 64 * 1048576  # bigger paks bypass the tar stream (see Quest.push_large)
 
 
 # ---------------------------------------------------------------------------- adb
@@ -74,6 +75,20 @@ class Quest:
 
     def run_as(self, command: str, capture: bool = False, check: bool = True) -> subprocess.CompletedProcess:
         return self.run("shell", f"run-as {PKG} sh -c '{command}'", capture=capture, check=check)
+
+    def push_large(self, source: Path, dest: str) -> None:
+        """Copy a big file into files/<dest>: adb push to /data/local/tmp, then run-as cp.
+        A single exec-in tar stream silently stopped at ~38 MB for a 1.1 GB scenario pak."""
+        tmp = f"/data/local/tmp/{source.name}"
+        self.run("push", str(source), tmp)
+        self.run("shell", f"chmod 644 {tmp}")
+        try:
+            self.run_as(f"cp {tmp} files/{dest}.part && mv files/{dest}.part files/{dest}")
+        finally:
+            self.run("shell", f"rm -f {tmp}", check=False)
+        size = self.run_as(f"stat -c %s files/{dest}", capture=True).stdout.strip()
+        if size != str(source.stat().st_size):
+            raise RuntimeError(f"[quest] {dest}: {size} bytes on the headset, expected {source.stat().st_size}")
 
     def push_tar(self, members: dict[str, bytes]) -> None:
         """Stream files into the app's private files/ dir (keeps app ownership, no root)."""
@@ -208,8 +223,12 @@ def deploy_mods(q: Quest, pc_server_url: str | None) -> None:
     for stale in RETIRED_PAKS:
         q.run_as(f"rm -f files/UE4Game/Game/Game/Saved/Paks/{stale}", check=False)
     members: dict[str, bytes] = {}
+    large: list[Path] = []
     for pak in sorted(MODS_DIR.glob("*.pak")):
-        members[f"UE4Game/Game/Game/Saved/Paks/{pak.name}"] = pak.read_bytes()
+        if pak.stat().st_size > LARGE_PUSH_BYTES:
+            large.append(pak)
+        else:
+            members[f"UE4Game/Game/Game/Saved/Paks/{pak.name}"] = pak.read_bytes()
     engine = MODS_DIR / "Engine.ini"
     if not engine.is_file():
         raise SystemExit("[quest] build/mods/Engine.ini missing. Run `python bootstrap/build_quest.py` first.")
@@ -225,7 +244,10 @@ def deploy_mods(q: Quest, pc_server_url: str | None) -> None:
         q.run_as(f"rm -f files/{OVERRIDE_URL}", check=False)
         q.run("reverse", "--remove", f"tcp:{HTTP_PORT}", check=False, capture=True)
     q.push_tar(members)
-    paks = [n.rsplit("/", 1)[1] for n in members if n.endswith(".pak")]
+    for pak in large:
+        print(f"[quest] Pushing {pak.name} ({pak.stat().st_size // 1048576} MB)...", flush=True)
+        q.push_large(pak, f"UE4Game/Game/Game/Saved/Paks/{pak.name}")
+    paks = [n.rsplit("/", 1)[1] for n in members if n.endswith(".pak")] + [p.name for p in large]
     where = f"server on this PC: {pc_server_url}" if pc_server_url else "in-game server"
     print(f"[quest] Deployed {len(paks)} paks ({', '.join(paks)}), Engine.ini, settings.ini; {where}", flush=True)
 
